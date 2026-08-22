@@ -1,0 +1,29 @@
+{
+  "name": "azure-fleet-panel",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Local-first multi-account Azure VM management panel with quota, cost and SOCKS5 proxy support.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "node --watch server/index.js",
+    "dev:web": "vite",
+    "build": "vite build",
+    "start": "node server/index.js"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "^6.1.0",
+    "axios": "^1.19.0",
+    "concurrently": "^10.0.5",
+    "express": "^5.2.1",
+    "lucide-react": "^1.33.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "socks-proxy-agent": "^10.1.0",
+    "vite": "^8.2.2"
+  }
+}
