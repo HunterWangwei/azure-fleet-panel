@@ -1,11 +1,22 @@
 {
   "name": "azure-fleet-panel",
   "private": true,
-  "version": "1.0.0",
-  "description": "Local-first multi-account Azure VM management panel with quota, cost and SOCKS5 proxy support.",
+  "version": "4.1.0",
+  "description": "Azure Fleet — Azure 与 DigitalOcean 双云多账号开机面板（SQLite 本地加密存储、智能库存预检、一键换 IP、跨云通用 SSH 密钥簿）",
+  "keywords": [
+    "azure开机面板",
+    "az开机面板",
+    "digitalocean开机面板",
+    "do开机面板",
+    "azure",
+    "digitalocean",
+    "droplet-panel",
+    "cloud-console",
+    "sqlite"
+  ],
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.5.0"
   },
   "type": "module",
   "scripts": {

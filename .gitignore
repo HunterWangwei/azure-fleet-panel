@@ -1,6 +1,16 @@
+# 依赖与构建
 node_modules/
 dist/
-.data/
-.env
-npm-debug.log*
+dist-win/
+build/payload.bin
 
+# 本地加密凭据与缓存（切勿提交）
+.data/
+*.enc.json
+master.key
+
+# 日志与临时文件
+*.log
+logs/
+.DS_Store
+Thumbs.db

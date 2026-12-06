@@ -2,6 +2,7 @@ import axios from 'axios';
 import crypto from 'node:crypto';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { getAccountCost, listAllSubscriptionsRaw } from './azure.js';
+import { getDoAccountCost, verifyDoAccount } from './digitalocean.js';
 import { loadAccounts, loadSettings, maskedWebhook, saveSettings } from './store.js';
 
 const DEDUP_WINDOW_MS = 6 * 60 * 60 * 1000;
@@ -97,32 +98,58 @@ export async function runFleetHealthCheck({ manual = false } = {}) {
   const alertsCfg = settings.alerts || {};
   const accounts = loadAccounts();
   const findings = [];
+  const threshold = Number(alertsCfg.budgetThresholdUsd || 0);
 
   for (const account of accounts) {
-    const label = account.email || account.name;
-    try {
-      const subs = await listAllSubscriptionsRaw(account);
-      if (!subs.length) {
-        findings.push(`账号 ${label}: 未发现任何关联订阅`);
-      }
-      for (const sub of subs) {
-        if (sub.state !== 'Enabled') {
-          findings.push(`账号 ${label} · 订阅「${sub.displayName}」状态异常: ${sub.state}`);
+    const isDo = account.provider === 'digitalocean';
+    const label = `[${isDo ? 'DO' : 'Azure'}] ${account.email || account.name}`;
+
+    if (isDo) {
+      try {
+        const info = await verifyDoAccount(account);
+        if (info.status !== 'active') {
+          findings.push(`${label} 账户状态异常: ${info.status}${info.statusMessage ? ` (${info.statusMessage})` : ''}`);
         }
+      } catch (err) {
+        findings.push(`${label} Token 或连接异常: ${err.message}`);
+        continue;
       }
-    } catch (err) {
-      findings.push(`账号 ${label} 凭据或连接异常: ${err.message}`);
+
+      if (threshold > 0) {
+        try {
+          const cost = await getDoAccountCost(account);
+          if (cost.actual >= threshold) {
+            findings.push(`${label} 本月已用账单 ($${cost.actual.toFixed(2)}) 已超过阈值 $${threshold}`);
+          } else if (cost.estimated >= threshold) {
+            findings.push(`${label} 月底预测账单 ($${cost.estimated.toFixed(2)}) 预计超过阈值 $${threshold}`);
+          }
+        } catch { /* ignore billing read error */ }
+      }
       continue;
     }
 
-    const threshold = Number(alertsCfg.budgetThresholdUsd || 0);
+    try {
+      const subs = await listAllSubscriptionsRaw(account);
+      if (!subs.length) {
+        findings.push(`${label}: 未发现任何关联订阅`);
+      }
+      for (const sub of subs) {
+        if (sub.state !== 'Enabled') {
+          findings.push(`${label} · 订阅「${sub.displayName}」状态异常: ${sub.state}`);
+        }
+      }
+    } catch (err) {
+      findings.push(`${label} 凭据或连接异常: ${err.message}`);
+      continue;
+    }
+
     if (threshold > 0) {
       try {
         const cost = await getAccountCost(account);
         if (cost.actual >= threshold) {
-          findings.push(`账号 ${label} 本月累计账单 (${cost.actual.toFixed(2)} ${cost.currency}) 已超过阈值 ${threshold}`);
+          findings.push(`${label} 本月累计账单 (${cost.actual.toFixed(2)} ${cost.currency}) 已超过阈值 ${threshold}`);
         } else if (cost.estimated >= threshold) {
-          findings.push(`账号 ${label} 月底预测账单 (${cost.estimated.toFixed(2)} ${cost.currency}) 预计超过阈值 ${threshold}`);
+          findings.push(`${label} 月底预测账单 (${cost.estimated.toFixed(2)} ${cost.currency}) 预计超过阈值 ${threshold}`);
         }
       } catch {
         /* Skip cost check when Cost Management Reader role is absent */
@@ -135,7 +162,7 @@ export async function runFleetHealthCheck({ manual = false } = {}) {
     const fp = crypto.createHash('sha256').update(findings.join('|')).digest('hex');
     const prevTime = sentAlertFingerprints.get(fp) || 0;
     if (manual || Date.now() - prevTime > DEDUP_WINDOW_MS) {
-      await sendWebhookNotification(alertsCfg.webhookUrl, 'Azure Fleet 巡检告警', findings);
+      await sendWebhookNotification(alertsCfg.webhookUrl, 'Cloud Fleet 巡检告警', findings);
       sentAlertFingerprints.set(fp, Date.now());
       notified = true;
     }
@@ -145,7 +172,7 @@ export async function runFleetHealthCheck({ manual = false } = {}) {
   nextSettings.alerts = {
     ...(nextSettings.alerts || {}),
     lastRunAt: new Date().toISOString(),
-    lastSummary: findings.length ? `发现 ${findings.length} 项异常${notified ? ' (已推送)' : ''}` : `全部 ${accounts.length} 个账号正常`,
+    lastSummary: findings.length ? `发现 ${findings.length} 项异常${notified ? ' (已推送)' : ''}` : `全部 ${accounts.length} 个云账号正常`,
   };
   saveSettings(nextSettings);
 

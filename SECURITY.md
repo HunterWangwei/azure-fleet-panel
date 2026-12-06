@@ -2,19 +2,19 @@
 
 ## Reporting
 
-请不要在公开 Issue 中披露 Azure 凭据、可利用的安全漏洞或真实资源信息。
+请不要在公开 Issue 或讨论区中披露真实 Azure 服务主体凭据、代理口令、Webhook 密钥或可被直接利用的安全漏洞细节。
 
-发现安全问题时，请通过 GitHub Security Advisory 的私密报告功能联系维护者，并提供复现步骤、影响范围和建议修复方式。
+发现安全问题时，请通过 GitHub Security Advisory 的私密报告功能联系维护者，并提供复现步骤、影响范围与修复建议。
 
-## Credential Handling
+## Credential & Session Handling
 
-- 服务主体密码使用 AES-256-GCM 加密保存在本机 `.data/` 目录。
-- `.data/`、`.env` 和构建产物默认不会提交到 Git。
-- 前端 API 不会返回服务主体密码或完整代理凭据。
-- root 密码仅用于创建后的 Azure Run Command，不持久化保存。
+- 服务主体密钥、账号独立代理、全局代理、SSH 公钥簿与 Webhook 地址均使用 `AES-256-GCM` 加密保存在本机 `.data/` 目录。
+- 面板访问密码使用随机盐值与 `scrypt` 派生哈希存储；会话 Cookie 采用 `HttpOnly; SameSite=Lax` 与 `HMAC-SHA256` 签名校验，修改或清除密码后历史会话立即失效。
+- `.data/`、`.env` 与构建产物默认被 `.gitignore` 排除，前端接口全程脱敏，不会回传服务主体密钥或完整代理凭据。
+- 创建实例及在线救砖时填写的 `root` / 管理员密码仅在单次请求内存中经由 HTTPS 发送至 Azure ARM API，不会持久化落盘。
 
 ## Deployment Warning
 
-当前版本面向本机使用，不包含面板用户认证。不要直接监听公网地址。远程部署至少需要 HTTPS、身份认证、IP 白名单、速率限制和安全审计。
-
-启用 root 密码登录或 Any/Any NSG 入站规则会显著扩大攻击面，仅应在明确理解风险时使用。
+- 默认仅监听 `127.0.0.1` 并对所有写操作执行 `Origin` 来源主机校验，抵御跨站请求与本地 DNS Rebinding。
+- 若在内网 NAS、Tailscale 或公网反向代理环境下部署，**必须**启用面板访问密码（`AZURE_PANEL_PASSWORD` 或设置页配置）并强制走 HTTPS 传输。
+- 开启 `root` 密码登录或放行全部入站端口（`Any/Any/*`）会显著扩大云主机公网攻击面，请务必配合高强度随机密码并在非必要时收紧 NSG 来源 CIDR。

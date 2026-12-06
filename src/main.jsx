@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Activity, ArrowLeft, BarChart3, Bell, Check, ChevronRight, CircleAlert, Cloud,
-  Copy, Cpu, Database, DollarSign, Globe2, HardDrive, KeyRound, Layers3,
+  Copy, Cpu, Database, DollarSign, Download, Globe2, HardDrive, KeyRound, Layers3,
   LayoutDashboard, LoaderCircle, Lock, LogOut, Mail, Menu, Monitor, Moon,
   MoreHorizontal, Network, Play, Plus, RefreshCw, RotateCw, Search, Server,
   Settings, ShieldCheck, Square, Sun, Tag, Terminal, Trash2, Upload, Users, X, Zap,
@@ -33,7 +33,7 @@ const stateMeta = {
   unknown: { label: '未知', cls: 'badge-stopped' },
 };
 
-const regions = ['eastasia', 'southeastasia', 'japaneast', 'koreacentral', 'westus3', 'eastus', 'westeurope'];
+const regions = ['eastasia', 'southeastasia', 'japaneast', 'japanwest', 'koreacentral', 'australiaeast', 'eastus', 'eastus2', 'westus2', 'westus3', 'centralus', 'uksouth', 'westeurope', 'northeurope'];
 const sizeCatalog = [
   { id: 'Standard_B1s', desc: '1 vCPU · 1 GB (x64)' },
   { id: 'Standard_B1ms', desc: '1 vCPU · 2 GB (x64)' },
@@ -43,6 +43,31 @@ const sizeCatalog = [
   { id: 'Standard_D2s_v5', desc: '2 vCPU · 8 GB (x64)' },
   { id: 'Standard_D4s_v5', desc: '4 vCPU · 16 GB (x64)' },
 ];
+
+const doSizeCatalog = [
+  { id: 's-1vcpu-512mb-10gb', desc: '1 vCPU · 0.5 GB · 10G SSD · $4/月' },
+  { id: 's-1vcpu-1gb', desc: '1 vCPU · 1 GB · 25G SSD · $6/月' },
+  { id: 's-1vcpu-2gb', desc: '1 vCPU · 2 GB · 50G SSD · $12/月' },
+  { id: 's-2vcpu-2gb', desc: '2 vCPU · 2 GB · 60G SSD · $18/月' },
+  { id: 's-2vcpu-4gb', desc: '2 vCPU · 4 GB · 80G SSD · $24/月' },
+];
+
+const doImages = [
+  { id: 'ubuntu-24-04-x64', label: 'Ubuntu 24.04 LTS (x64)' },
+  { id: 'ubuntu-22-04-x64', label: 'Ubuntu 22.04 LTS (x64)' },
+  { id: 'debian-12-x64', label: 'Debian 12 Bookworm (x64)' },
+  { id: 'rockylinux-9-x64', label: 'Rocky Linux 9 (x64)' },
+  { id: 'almalinux-9-x64', label: 'AlmaLinux 9 (x64)' },
+];
+
+function ProviderBadge({ provider }) {
+  const isDo = provider === 'digitalocean';
+  return (
+    <span className={`badge ${isDo ? 'badge-do' : 'badge-info'}`} style={{ padding: '1px 7px', fontSize: 11 }}>
+      {isDo ? 'DO' : 'Azure'}
+    </span>
+  );
+}
 
 const cloudInitPresets = {
   bbr: '#!/bin/bash\nsysctl -w net.core.default_qdisc=fq\nsysctl -w net.ipv4.tcp_congestion_control=bbr\necho "net.core.default_qdisc=fq" >> /etc/sysctl.conf\necho "net.ipv4.tcp_congestion_control=bbr" >> /etc/sysctl.conf\n',
@@ -64,6 +89,154 @@ async function copyToClipboard(text) {
     document.execCommand('copy');
     ta.remove();
   }
+}
+
+function downloadTextFile(filename, content) {
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function safeFileStem(name) {
+  return String(name || 'ssh-key').trim().replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'ssh-key';
+}
+
+function GenerateSshKeyModal({ onClose, onCreated }) {
+  const [name, setName] = useState('');
+  const [type, setType] = useState('ed25519');
+  const [comment, setComment] = useState('');
+  const [savePrivateKey, setSavePrivateKey] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState(null);
+  const [copiedPub, setCopiedPub] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const generated = await api('/api/ssh-keys/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim(),
+          type,
+          comment: comment.trim() || name.trim(),
+          savePrivateKey,
+        }),
+      });
+      setResult(generated);
+      if (onCreated) await onCreated(generated);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={result ? `密钥对已生成 · ${result.entry.name}` : '生成通用 OpenSSH 密钥对'} eyebrow="SSH KEYPAIR GENERATOR" onClose={onClose}>
+      {result ? (
+        <>
+          <div className="modal-body stack-md">
+            <div style={{ padding: 14, borderRadius: 10, background: 'var(--success-bg)', border: '1px solid var(--success-border)', fontSize: 13, color: 'var(--success-text)' }}>
+              <strong>✓ 已写入本地 SQLite 密钥簿</strong>（{result.entry.algorithm} · <span className="mono">{result.entry.fingerprint}</span>）
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => downloadTextFile(`${result.filenameBase}.pem`, result.privateKey)}
+              >
+                <Download size={15} /> 下载私钥 (.pem)
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => downloadTextFile(`${result.filenameBase}.pub`, `${result.publicKey}
+`)}
+              >
+                <Download size={15} /> 下载公钥 (.pub)
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  copyToClipboard(result.publicKey);
+                  setCopiedPub(true);
+                  setTimeout(() => setCopiedPub(false), 2000);
+                }}
+              >
+                {copiedPub ? <Check size={15} /> : <Copy size={15} />} {copiedPub ? '已复制公钥' : '复制公钥'}
+              </button>
+            </div>
+
+            <div>
+              <label className="field-label">OpenSSH 公钥（全云厂商通用：阿里云 / 腾讯云 / AWS / GCP / Oracle / 任意 Linux）</label>
+              <textarea rows="3" readOnly className="textarea-control mono" value={result.publicKey} />
+            </div>
+
+            <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)', fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.6 }}>
+              <div><strong style={{ color: 'var(--text-primary)' }}>跨平台使用说明：</strong></div>
+              <div>1. 公钥可直接在新建 Azure 实例时选填，也可粘贴到阿里云、腾讯云、AWS 等任意云厂商的「SSH 密钥对」或写入服务器 <code>~/.ssh/authorized_keys</code>。</div>
+              <div>2. 本地终端登录命令：<code>chmod 600 {result.filenameBase}.pem && ssh -i {result.filenameBase}.pem root@服务器IP</code>（亦支持直接导入 Termius / FinalShell / Xshell）。</div>
+            </div>
+          </div>
+          <footer className="modal-foot">
+            <button type="button" className="btn btn-primary" onClick={onClose}>完成</button>
+          </footer>
+        </>
+      ) : (
+        <form onSubmit={submit}>
+          <div className="modal-body stack-md">
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+              生成标准 OpenSSH 密钥对，不仅可用于当前 Azure 开机面板，导出的公钥与私钥同样适用于阿里云、腾讯云、AWS、GCP 及所有 Linux 服务器。
+            </p>
+            <div className="form-grid">
+              <div>
+                <label className="field-label">密钥名称</label>
+                <input className="input-control" required autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="如 hk-prod-ed25519" />
+              </div>
+              <div>
+                <label className="field-label">密钥算法</label>
+                <select className="select-control" value={type} onChange={(e) => setType(e.target.value)}>
+                  <option value="ed25519">Ed25519 (推荐 · 更短更快更安全)</option>
+                  <option value="rsa4096">RSA 4096 (兼容老旧系统与旧终端)</option>
+                </select>
+              </div>
+              <div className="col-full">
+                <label className="field-label">公钥尾部注释 (可选，留空默认使用密钥名称)</label>
+                <input className="input-control mono" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="ops@workstation" />
+              </div>
+            </div>
+
+            <label style={{ padding: '12px 14px', borderRadius: 10, background: 'var(--accent-subtle)', border: '1px solid var(--accent-soft)', display: 'flex', alignItems: 'flex-start', gap: 10, cursor: 'pointer' }}>
+              <input type="checkbox" checked={savePrivateKey} onChange={(e) => setSavePrivateKey(e.target.checked)} style={{ marginTop: 3 }} />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>同步在本地 SQLite 中加密托管私钥 (AES-256-GCM)</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>开启后日后可随时在「SSH 公钥簿」重新导出 .pem 私钥；若取消勾选则私钥仅在本次生成时提供下载。</div>
+              </div>
+            </label>
+
+            {error && <div className="badge badge-danger" style={{ padding: '8px 12px', borderRadius: 8 }}><CircleAlert size={15} /> {error}</div>}
+          </div>
+          <footer className="modal-foot">
+            <button type="button" className="btn btn-secondary" onClick={onClose}>取消</button>
+            <button className="btn btn-primary" disabled={busy || !name.trim()}>
+              {busy ? <LoaderCircle className="spin" size={16} /> : <KeyRound size={16} />} 立即生成密钥对
+            </button>
+          </footer>
+        </form>
+      )}
+    </Modal>
+  );
 }
 
 function Modal({ title, eyebrow = 'AZURE FLEET', children, onClose, wide = false }) {
@@ -214,7 +387,9 @@ function AddNsgRuleModal({ vm, nsgId, onClose, onSaved }) {
 }
 
 function ImportAccounts({ onClose, onDone }) {
+  const [providerTab, setProviderTab] = useState('azure'); // 'azure' | 'digitalocean'
   const [value, setValue] = useState('');
+  const [doProxy, setDoProxy] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -222,8 +397,43 @@ function ImportAccounts({ onClose, onDone }) {
     setBusy(true);
     setError('');
     try {
-      const parsed = JSON.parse(value);
-      await api('/api/accounts', { method: 'POST', body: JSON.stringify(parsed) });
+      let payload;
+      if (providerTab === 'digitalocean') {
+        const trimmed = value.trim();
+        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+          const rawParsed = JSON.parse(trimmed);
+          const arr = Array.isArray(rawParsed) ? rawParsed : [rawParsed];
+          payload = arr.map((item) => ({
+            provider: 'digitalocean',
+            token: item.token || item.apiToken || item.password,
+            name: item.name || item.email || '',
+            email: item.email || '',
+            proxy: item.proxy || doProxy.trim() || null,
+          }));
+        } else {
+          // Support fast line-by-line paste: either `TOKEN` or `备注名,TOKEN` per line
+          const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          payload = lines.map((line) => {
+            const commaIdx = line.indexOf(',');
+            if (commaIdx > 0) {
+              return {
+                provider: 'digitalocean',
+                name: line.slice(0, commaIdx).trim(),
+                token: line.slice(commaIdx + 1).trim(),
+                proxy: doProxy.trim() || null,
+              };
+            }
+            return {
+              provider: 'digitalocean',
+              token: line,
+              proxy: doProxy.trim() || null,
+            };
+          });
+        }
+      } else {
+        payload = JSON.parse(value);
+      }
+      await api('/api/accounts', { method: 'POST', body: JSON.stringify(payload) });
       await onDone();
       onClose();
     } catch (err) {
@@ -234,57 +444,113 @@ function ImportAccounts({ onClose, onDone }) {
   };
 
   return (
-    <Modal title="导入 Azure 服务主体凭据" onClose={onClose}>
+    <Modal title="导入云平台 API 凭据" eyebrow="MULTI-CLOUD CREDENTIALS" onClose={onClose}>
       <div className="modal-body stack-md">
-        <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
-          粘贴单个 JSON 对象或数组，可选填 <code>email</code> 与 <code>proxy</code>（支持 socks5:// 与 socks5h://）。凭据经 AES-256-GCM 加密保存在本机 <code>.data</code>。
-        </p>
-        <div>
-          <label className="field-label">服务主体 JSON</label>
-          <textarea
-            rows="10"
-            autoFocus
-            className="textarea-control mono"
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder={'[\n  {\n    "email": "name@example.com",\n    "appId": "...",\n    "password": "...",\n    "tenant": "...",\n    "proxy": "socks5h://127.0.0.1:1080"\n  }\n]'}
-          />
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div className="seg-group">
+            <button type="button" className={`seg-btn ${providerTab === 'azure' ? 'active' : ''}`} onClick={() => { setProviderTab('azure'); setError(''); }}>
+              Azure 服务主体
+            </button>
+            <button type="button" className={`seg-btn ${providerTab === 'digitalocean' ? 'active' : ''}`} onClick={() => { setProviderTab('digitalocean'); setError(''); }}>
+              DigitalOcean API Token
+            </button>
+          </div>
+          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>SQLite + AES-256 加密存储</span>
         </div>
+
+        {providerTab === 'azure' ? (
+          <>
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+              粘贴 <code>az ad sp create-for-rbac</code> 输出的单个 JSON 对象或数组，可选填 <code>email</code> 与 <code>proxy</code>（支持 socks5:// 与 socks5h://）。
+            </p>
+            <div>
+              <label className="field-label">Azure 服务主体 JSON</label>
+              <textarea
+                rows="9"
+                autoFocus
+                className="textarea-control mono"
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                placeholder={'[\n  {\n    "email": "name@example.com",\n    "appId": "...",\n    "password": "...",\n    "tenant": "...",\n    "proxy": "socks5h://127.0.0.1:1080"\n  }\n]'}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+              支持每行粘贴一个 DigitalOcean Personal Access Token（需具备读写权限），或使用 <code>备注名,Token</code> 格式批量导入，导入时将自动读取账号邮箱与配额上限。
+            </p>
+            <div>
+              <label className="field-label">DigitalOcean API Token（支持多行批量粘贴或 JSON）</label>
+              <textarea
+                rows="6"
+                autoFocus
+                className="textarea-control mono"
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                placeholder={'每行一个 Token，或 备注名,Token：\nsgp-prod,粘贴你的_DO_Personal_Access_Token\nus-node,粘贴第二个账号的_Token'}
+              />
+            </div>
+            <div>
+              <label className="field-label">账号专属 SOCKS5 代理 (可选，留空继承全局代理)</label>
+              <input
+                className="input-control mono"
+                value={doProxy}
+                onChange={(e) => setDoProxy(e.target.value)}
+                placeholder="socks5h://user:password@127.0.0.1:1080"
+              />
+            </div>
+          </>
+        )}
+
         {error && <div className="badge badge-danger" style={{ borderRadius: 8, padding: '8px 12px' }}><CircleAlert size={15} /> {error}</div>}
       </div>
       <footer className="modal-foot">
         <button type="button" className="btn btn-secondary" onClick={onClose}>取消</button>
         <button type="button" className="btn btn-primary" onClick={submit} disabled={!value.trim() || busy}>
-          {busy ? <LoaderCircle className="spin" size={16} /> : <Upload size={16} />} 验证并导入
+          {busy ? <LoaderCircle className="spin" size={16} /> : <Upload size={16} />} 验证并加密保存
         </button>
       </footer>
     </Modal>
   );
 }
 
-function CreateVm({ accounts, sshKeys, onClose, onDone }) {
+function CreateVm({ accounts, sshKeys, onOpenGenerateKey, onClose, onDone }) {
+  const firstAcc = accounts[0];
+  const initialIsDo = firstAcc?.provider === 'digitalocean';
   const [subscriptions, setSubscriptions] = useState([]);
+  const [regionCaps, setRegionCaps] = useState([]);
+  const [regionCapsLoading, setRegionCapsLoading] = useState(false);
+  const [skuList, setSkuList] = useState([]);
+  const [skuLoading, setSkuLoading] = useState(false);
+  const [skuArchFilter, setSkuArchFilter] = useState('all'); // 'all' | 'available' | 'x64' | 'ARM64'
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [form, setForm] = useState({
-    accountId: accounts[0]?.id || '',
-    subscriptionId: '',
+    accountId: firstAcc?.id || '',
+    subscriptionId: initialIsDo ? 'do-default' : '',
     resourceGroup: 'azure-fleet-rg',
     name: '',
-    location: 'eastasia',
-    image: 'ubuntu',
-    size: 'Standard_B1s',
+    location: initialIsDo ? 'sgp1' : 'eastasia',
+    image: initialIsDo ? 'ubuntu-24-04-x64' : 'ubuntu',
+    size: initialIsDo ? 's-1vcpu-1gb' : 'Standard_B1s',
+    hyperVGenerations: 'V1,V2',
+    allowedZone: null,
     spot: false,
-    username: 'azureuser',
+    ipv6: true,
+    username: initialIsDo ? 'root' : 'azureuser',
     password: '',
     sshPublicKey: sshKeys[0]?.publicKey || '',
     ports: ['22', '443'],
     allowAllPorts: false,
-    // 默认开启 Linux root 密码登录！
+    enableDoFirewall: false,
     enableRoot: true,
     rootPassword: '',
     customData: '',
   });
+
+  const selectedAccount = accounts.find((a) => a.id === form.accountId) || firstAcc;
+  const isDo = selectedAccount?.provider === 'digitalocean';
 
   useEffect(() => {
     if (!form.accountId) return;
@@ -297,7 +563,185 @@ function CreateVm({ accounts, sshKeys, onClose, onDone }) {
       .catch((err) => setError(err.message));
   }, [form.accountId]);
 
+  const loadRegionCapabilities = async (force = false) => {
+    if (!form.accountId || !form.subscriptionId) return;
+    setRegionCapsLoading(true);
+    try {
+      const caps = await api(`/api/accounts/${form.accountId}/subscriptions/${form.subscriptionId}/region-capabilities${force ? '?refresh=1' : ''}`);
+      setRegionCaps(caps);
+      const cur = caps.find((r) => r.id === form.location);
+      if (cur && !cur.available) {
+        const firstOk = caps.find((r) => r.available);
+        if (firstOk) setForm((old) => ({ ...old, location: firstOk.id }));
+      }
+    } catch {
+      setRegionCaps([]);
+    } finally {
+      setRegionCapsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadRegionCapabilities(false);
+  }, [form.accountId, form.subscriptionId]);
+
+  const loadRegionSkus = async (force = false) => {
+    if (!form.accountId || !form.subscriptionId || !form.location) return;
+    setSkuLoading(true);
+    try {
+      const res = await api(`/api/accounts/${form.accountId}/subscriptions/${form.subscriptionId}/vm-skus?location=${encodeURIComponent(form.location)}${force ? '&refresh=1' : ''}`);
+      setSkuList(res.skus || []);
+    } catch {
+      setSkuList([]);
+    } finally {
+      setSkuLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadRegionSkus(false);
+  }, [form.accountId, form.subscriptionId, form.location]);
+
+  const isWindows = !isDo && form.image === 'windows';
+
+  // Compute effective availability per SKU for Azure (Regular/Spot + x64/ARM64) or DigitalOcean (Live Stock + Price)
+  const decoratedSkus = useMemo(() => {
+    if (!skuList.length) {
+      const fallback = isDo ? doSizeCatalog : sizeCatalog;
+      return fallback.map((s) => {
+        const arch = s.desc.includes('ARM64') ? 'ARM64' : 'x64';
+        const winBlocked = isWindows && arch === 'ARM64';
+        return {
+          name: s.id,
+          arch,
+          specsLabel: s.desc,
+          available: !winBlocked,
+          reason: winBlocked ? 'Windows 仅支持 x64' : '',
+          freeVcpus: null,
+          hyperVGenerations: 'V1,V2',
+          allowedZone: null,
+        };
+      });
+    }
+    return skuList.map((s) => {
+      const winBlocked = isWindows && s.arch === 'ARM64';
+      const baseAvail = (!isDo && form.spot) ? s.availableSpot : s.availableRegular;
+      const baseReason = (!isDo && form.spot) ? s.reasonSpot : s.reasonRegular;
+      const freeVcpus = (!isDo && form.spot) ? s.freeVcpusSpot : s.freeVcpusRegular;
+      return {
+        ...s,
+        specsLabel: s.specsLabel || `${s.vcpus} vCPU · ${s.memoryGb} GB`,
+        available: !winBlocked && baseAvail,
+        reason: winBlocked ? 'Windows 仅支持 x64' : baseReason,
+        freeVcpus,
+      };
+    });
+  }, [skuList, form.spot, isWindows, isDo]);
+
+  // Auto-select first available SKU whenever current selection becomes unavailable
+  useEffect(() => {
+    if (!decoratedSkus.length) return;
+    const currentObj = decoratedSkus.find((s) => s.name === form.size);
+    if (!currentObj || !currentObj.available) {
+      const firstAvail = decoratedSkus.find((s) => s.available);
+      if (firstAvail) {
+        setForm((old) => ({
+          ...old,
+          size: firstAvail.name,
+          hyperVGenerations: firstAvail.hyperVGenerations || 'V1,V2',
+          allowedZone: firstAvail.allowedZone || null,
+        }));
+      }
+    } else if (currentObj.hyperVGenerations !== form.hyperVGenerations || currentObj.allowedZone !== form.allowedZone) {
+      setForm((old) => ({
+        ...old,
+        hyperVGenerations: currentObj.hyperVGenerations || 'V1,V2',
+        allowedZone: currentObj.allowedZone || null,
+      }));
+    }
+  }, [decoratedSkus]);
+
+  const visibleSkus = useMemo(() => decoratedSkus.filter((s) => {
+    if (skuArchFilter === 'available') return s.available;
+    if (skuArchFilter === 'x64') return s.arch === 'x64';
+    if (skuArchFilter === 'ARM64') return s.arch === 'ARM64';
+    return true;
+  }), [decoratedSkus, skuArchFilter]);
+
+  // Dynamically classify regions by actual openable SKU count (> 0) for current Spot + OS mode
+  const decoratedRegions = useMemo(() => regionCaps.map((r) => {
+    const regTotal = Number(r.availableRegularCount ?? 0);
+    const spotTotal = Number(r.availableSpotCount ?? 0);
+    const regX64 = Number(r.availableRegularX64Count ?? regTotal);
+    const spotX64 = Number(r.availableSpotX64Count ?? spotTotal);
+    const openableCount = form.spot
+      ? (isWindows ? spotX64 : spotTotal)
+      : (isWindows ? regX64 : regTotal);
+    const isRegionAvailable = openableCount > 0;
+    let modeReason = '';
+    if (!isRegionAvailable) {
+      if (form.spot) {
+        if (isWindows && spotTotal > 0 && spotX64 === 0) {
+          modeReason = '仅余 ARM64 Spot 规格（Windows 仅支持 x64）';
+        } else {
+          modeReason = r.reasonSpot || r.reason || '0 款 Spot 规格可开（配额为 0 或受限）';
+        }
+      } else if (isWindows && regTotal > 0 && regX64 === 0) {
+        modeReason = '仅余 ARM64 规格（Windows 仅支持 x64）';
+      } else if (spotTotal > 0) {
+        modeReason = r.reasonRegular || `常规规格 0 款可开（开启 Spot 竞价可开 ${spotTotal} 款）`;
+      } else {
+        modeReason = r.reasonRegular || r.reason || '0 款规格可开（配额为 0 或受限）';
+      }
+    }
+    const freeVcpusDisplay = form.spot ? (r.freeSpotVcpus ?? r.freeRegionalVcpus) : r.freeRegionalVcpus;
+    return {
+      ...r,
+      openableCount,
+      isRegionAvailable,
+      modeReason,
+      freeVcpusDisplay,
+    };
+  }), [regionCaps, form.spot, isWindows]);
+
+  useEffect(() => {
+    if (!decoratedRegions.length) return;
+    const cur = decoratedRegions.find((r) => r.id === form.location);
+    if (cur && !cur.isRegionAvailable) {
+      const firstAvail = decoratedRegions.find((r) => r.isRegionAvailable);
+      if (firstAvail) {
+        setForm((old) => ({ ...old, location: firstAvail.id }));
+      }
+    }
+  }, [decoratedRegions, form.location]);
+
+  const availableRegions = decoratedRegions.filter((r) => r.isRegionAvailable);
+  const unavailableRegions = decoratedRegions.filter((r) => !r.isRegionAvailable);
+  const availableSkuCount = decoratedSkus.filter((s) => s.available).length;
+
   const update = (key) => (e) => setForm({ ...form, [key]: e.target.value });
+  const handleAccountChange = (e) => {
+    const nextId = e.target.value;
+    const nextAcc = accounts.find((a) => a.id === nextId);
+    const nextIsDo = nextAcc?.provider === 'digitalocean';
+    setRegionCaps([]);
+    setSkuList([]);
+    setSkuArchFilter('all');
+    setForm((old) => ({
+      ...old,
+      accountId: nextId,
+      subscriptionId: nextIsDo ? 'do-default' : '',
+      location: nextIsDo ? 'sgp1' : 'eastasia',
+      image: nextIsDo ? 'ubuntu-24-04-x64' : 'ubuntu',
+      size: nextIsDo ? 's-1vcpu-1gb' : 'Standard_B1s',
+      spot: false,
+      username: nextIsDo ? 'root' : 'azureuser',
+      enableRoot: true,
+      enableDoFirewall: false,
+      ports: ['22', '443'],
+    }));
+  };
+
   const updateImage = (e) => {
     const nextImg = e.target.value;
     setForm((old) => ({
@@ -322,7 +766,7 @@ function CreateVm({ accounts, sshKeys, onClose, onDone }) {
     setError('');
     try {
       const result = await api('/api/vms', { method: 'POST', body: JSON.stringify(form) });
-      onDone(`虚拟机 ${result.name} 已创建（IP: ${result.publicIp}）${result.rootEnabled ? '，已自动开通 root 登录' : ''}${result.spot ? ' [Spot 竞价]' : ''}`);
+      onDone(`${isDo ? 'DigitalOcean Droplet' : 'Azure 虚拟机'} ${result.name} 已创建（IP: ${result.publicIp}）${result.rootEnabled ? '，已自动配置 root 密码登录' : ''}${result.spot ? ' [Spot 竞价]' : ''}`);
       onClose();
     } catch (err) {
       setError(err.message);
@@ -331,80 +775,196 @@ function CreateVm({ accounts, sshKeys, onClose, onDone }) {
     }
   };
 
-  const isWindows = form.image === 'windows';
-
   return (
-    <Modal title="创建虚拟机实例" eyebrow="PROVISION COMPUTE" onClose={onClose} wide>
+    <Modal title={isDo ? '创建 DigitalOcean Droplet 实例' : '创建 Azure 虚拟机实例'} eyebrow={isDo ? 'DIGITALOCEAN DROPLET' : 'AZURE COMPUTE'} onClose={onClose} wide>
       <form onSubmit={submit}>
         <div className="modal-body form-grid">
           <div>
-            <label className="field-label">Azure 账号</label>
-            <select className="select-control" value={form.accountId} onChange={update('accountId')}>
-              {accounts.map((a) => <option key={a.id} value={a.id}>{a.email || a.name}</option>)}
+            <label className="field-label">目标云账号 (支持 Azure 与 DigitalOcean)</label>
+            <select className="select-control" value={form.accountId} onChange={handleAccountChange}>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  [{a.provider === 'digitalocean' ? 'DO' : 'Azure'}] {a.email || a.name}
+                </option>
+              ))}
             </select>
           </div>
           <div>
-            <label className="field-label">目标订阅</label>
-            <select className="select-control" required value={form.subscriptionId} onChange={update('subscriptionId')}>
-              <option value="">选择订阅</option>
+            <label className="field-label">{isDo ? '账户配额状态' : '目标订阅'}</label>
+            <select className="select-control" required value={form.subscriptionId} onChange={update('subscriptionId')} disabled={isDo}>
+              {!isDo && <option value="">选择订阅</option>}
               {subscriptions.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {isDo && !subscriptions.length && <option value="do-default">正在读取 DigitalOcean 配额…</option>}
             </select>
           </div>
-          <div>
-            <label className="field-label">虚拟机名称</label>
-            <input className="input-control mono" required pattern="[a-zA-Z0-9-]{1,64}" value={form.name} onChange={update('name')} placeholder="hk-node-01" />
+          <div className={isDo ? 'col-full' : ''}>
+            <label className="field-label">{isDo ? 'Droplet 主机名 (支持字母、数字、点或连字符)' : '虚拟机名称'}</label>
+            <input className="input-control mono" required pattern={isDo ? '[a-zA-Z0-9.-]{1,64}' : '[a-zA-Z0-9-]{1,64}'} value={form.name} onChange={update('name')} placeholder={isDo ? 'sgp-node-01' : 'hk-node-01'} />
           </div>
-          <div>
-            <label className="field-label">资源组</label>
-            <input className="input-control mono" required value={form.resourceGroup} onChange={update('resourceGroup')} />
-          </div>
-          <div>
-            <label className="field-label">部署区域</label>
+          {!isDo && (
+            <div>
+              <label className="field-label">资源组</label>
+              <input className="input-control mono" required value={form.resourceGroup} onChange={update('resourceGroup')} />
+            </div>
+          )}
+
+          {/* 智能区分可用与不可用的部署区域选择器 */}
+          <div className="col-full">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <label className="field-label" style={{ margin: 0 }}>
+                部署区域 {regionCapsLoading ? '· 正在实时预检各区域可用性与配额…' : regionCaps.length > 0 ? `· ${availableRegions.length} 个可用 / ${unavailableRegions.length} 个受限` : ''}
+              </label>
+              <button
+                type="button"
+                className="text-link"
+                style={{ fontSize: 12 }}
+                disabled={regionCapsLoading}
+                onClick={() => { loadRegionCapabilities(true); loadRegionSkus(true); }}
+              >
+                {regionCapsLoading ? '检测中…' : '重新检测区域与配额'}
+              </button>
+            </div>
             <select className="select-control" value={form.location} onChange={update('location')}>
-              {regions.map((r) => <option key={r}>{r}</option>)}
+              {regionCaps.length > 0 ? (
+                <>
+                  {availableRegions.length > 0 && (
+                    <optgroup label={`✓ 可用区域 (${availableRegions.length})`}>
+                      {availableRegions.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          ✓ {r.label} — {isDo ? `可再开 ${r.freeVcpusDisplay ?? "?"} 台` : `余 ${r.freeVcpusDisplay ?? "?"} vCPU`} · {r.openableCount} 款规格可开
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {unavailableRegions.length > 0 && (
+                    <optgroup label={`✕ 不可用 / 受限区域 (${unavailableRegions.length})`}>
+                      {unavailableRegions.map((r) => (
+                        <option key={r.id} value={r.id} disabled>
+                          ✕ {r.label} — {r.modeReason || '0 款规格可开'}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </>
+              ) : (
+                regions.map((r) => <option key={r} value={r}>{r}</option>)
+              )}
             </select>
           </div>
-          <div>
-            <label className="field-label">实例规格 (含 x64 与 ARM64)</label>
-            <select className="select-control mono" value={form.size} onChange={update('size')}>
-              {sizeCatalog.map((s) => <option key={s.id} value={s.id}>{s.id} · {s.desc}</option>)}
-            </select>
+
+          {/* 可视化实例规格选择器（明确标注可用/不可用与原因） */}
+          <div className="col-full">
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+              <label className="field-label" style={{ margin: 0 }}>
+                实例规格 {skuLoading ? '· 正在核查区域配额与限制…' : `· 当前可用 ${availableSkuCount} / ${decoratedSkus.length} 款`}
+              </label>
+              <div className="seg-group">
+                <button type="button" className={`seg-btn ${skuArchFilter === 'all' ? 'active' : ''}`} onClick={() => setSkuArchFilter('all')}>全部</button>
+                <button type="button" className={`seg-btn ${skuArchFilter === 'available' ? 'active' : ''}`} onClick={() => setSkuArchFilter('available')}>仅看可用 ({availableSkuCount})</button>
+                <button type="button" className={`seg-btn ${skuArchFilter === 'x64' ? 'active' : ''}`} onClick={() => setSkuArchFilter('x64')}>x64</button>
+                <button type="button" className={`seg-btn ${skuArchFilter === 'ARM64' ? 'active' : ''}`} onClick={() => setSkuArchFilter('ARM64')}>ARM64</button>
+              </div>
+            </div>
+
+            {skuLoading && !skuList.length ? (
+              <div className="surface-card" style={{ padding: 22, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
+                <LoaderCircle className="spin" size={16} /> 正在同步订阅在 {form.location} 的可用规格与剩余 vCPU 配额…
+              </div>
+            ) : (
+              <div className="sku-picker-grid">
+                {visibleSkus.map((s) => {
+                  const isSelected = form.size === s.name;
+                  return (
+                    <button
+                      key={s.name}
+                      type="button"
+                      disabled={!s.available}
+                      className={`sku-option ${isSelected ? 'selected' : ''}`}
+                      onClick={() => setForm({
+                        ...form,
+                        size: s.name,
+                        hyperVGenerations: s.hyperVGenerations || 'V1,V2',
+                        allowedZone: s.allowedZone || null,
+                      })}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%' }}>
+                        <span className="mono" style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>{s.name}</span>
+                        <span className={`badge ${s.arch === 'ARM64' ? 'badge-info' : 'badge-stopped'}`} style={{ padding: '1px 7px', fontSize: 11 }}>{s.arch}</span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%', fontSize: 12 }}>
+                        <span style={{ color: 'var(--text-muted)' }}>{s.specsLabel}</span>
+                        {s.available ? (
+                          <span style={{ color: 'var(--success-text)', fontWeight: 600 }}>
+                            ✓ {isDo ? '有库存' : `可用${s.freeVcpus != null ? ` (余 ${s.freeVcpus} 核)` : ''}`}
+                          </span>
+                        ) : (
+                          <span style={{ color: 'var(--danger-text)', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={s.reason}>
+                            ✕ {s.reason || '不可用'}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
           <div>
             <label className="field-label">系统镜像</label>
-            <select className="select-control" value={form.image} onChange={updateImage}>
-              <option value="ubuntu">Ubuntu 24.04 LTS (自动适配 x64/ARM64)</option>
-              <option value="debian">Debian 12 (自动适配 x64/ARM64)</option>
-              <option value="windows">Windows Server 2022 (仅 x64)</option>
-            </select>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)' }}>
-            <div>
-              <div style={{ fontWeight: 600, fontSize: 13 }}>启用 Spot 抢占式竞价实例</div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>计算单价低至 1~2 折，适合测试或无状态节点</div>
-            </div>
-            <button type="button" className={`switch-btn ${form.spot ? 'on' : ''}`} onClick={() => setForm({ ...form, spot: !form.spot })}><span /></button>
+            {isDo ? (
+              <select className="select-control" value={form.image} onChange={update('image')}>
+                {doImages.map((img) => <option key={img.id} value={img.id}>{img.label}</option>)}
+              </select>
+            ) : (
+              <select className="select-control" value={form.image} onChange={updateImage}>
+                <option value="ubuntu">Ubuntu 24.04 LTS (自动适配 x64/ARM64)</option>
+                <option value="debian">Debian 12 (自动适配 x64/ARM64)</option>
+                <option value="windows">Windows Server 2022 (仅 x64)</option>
+              </select>
+            )}
           </div>
 
+          {isDo ? (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)' }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>免费开启公网 IPv6 双栈网络</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>同时分配公网 IPv4 与原生 IPv6 地址，自动开启监控 Agent</div>
+              </div>
+              <button type="button" className={`switch-btn ${form.ipv6 ? 'on' : ''}`} onClick={() => setForm({ ...form, ipv6: !form.ipv6 })}><span /></button>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)' }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>启用 Spot 抢占式竞价实例</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>计算单价低至 1~2 折，适合测试或无状态节点</div>
+              </div>
+              <button type="button" className={`switch-btn ${form.spot ? 'on' : ''}`} onClick={() => setForm({ ...form, spot: !form.spot })}><span /></button>
+            </div>
+          )}
+
           <div>
-            <label className="field-label">管理员用户名</label>
-            <input className="input-control mono" required value={form.username} onChange={update('username')} />
+            <label className="field-label">{isDo ? '默认登录用户 (DO 原生即为 root)' : '管理员用户名'}</label>
+            <input className="input-control mono" required value={isDo ? 'root' : form.username} disabled={isDo} onChange={update('username')} />
           </div>
           <div>
-            <label className="field-label">管理员密码 {!isWindows && form.sshPublicKey.trim() && !form.enableRoot ? '(可选)' : '(至少 12 位)'}</label>
+            <label className="field-label">
+              {isDo
+                ? `root 登录密码 ${form.sshPublicKey.trim() ? '(已填公钥可留空，填写则同时开启密码登录)' : '(至少 8 位)'}`
+                : `管理员密码 ${!isWindows && form.sshPublicKey.trim() && !form.enableRoot ? '(可选)' : '(至少 12 位)'}`}
+            </label>
             <input
               className="input-control mono"
-              required={isWindows || !form.sshPublicKey.trim() || (form.enableRoot && !form.rootPassword.trim())}
-              minLength="12"
+              required={isDo ? !form.sshPublicKey.trim() : (isWindows || !form.sshPublicKey.trim() || (form.enableRoot && !form.rootPassword.trim()))}
+              minLength={isDo ? '8' : '12'}
               type="password"
               value={form.password}
               onChange={update('password')}
-              placeholder="输入至少 12 位复杂密码"
+              placeholder={isDo ? '设置 root 密码（若仅用 SSH 公钥可留空）' : '输入至少 12 位复杂密码'}
             />
           </div>
 
-          {/* 默认开启的 Root 密码登录开关 */}
-          {!isWindows && (
+          {/* 仅 Azure Linux 需要开通 root 密码登录开关（DO 原生默认就是 root） */}
+          {!isDo && !isWindows && (
             <div className="col-full surface-card" style={{ padding: 14, background: 'var(--accent-subtle)', borderColor: 'var(--accent-soft)' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                 <div>
@@ -439,19 +999,30 @@ function CreateVm({ accounts, sshKeys, onClose, onDone }) {
           {/* SSH 公钥簿选择 */}
           {!isWindows && (
             <div className="col-full">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                <label className="field-label" style={{ margin: 0 }}>SSH 公钥 (可选，可从公钥簿快速填入)</label>
-                {sshKeys.length > 0 && (
-                  <select
-                    className="select-control"
-                    style={{ width: 'auto', padding: '4px 10px', fontSize: 12 }}
-                    onChange={(e) => setForm({ ...form, sshPublicKey: e.target.value })}
-                    value={form.sshPublicKey}
-                  >
-                    <option value="">-- 不使用公钥 / 手动粘贴 --</option>
-                    {sshKeys.map((k) => <option key={k.id} value={k.publicKey}>{k.name}</option>)}
-                  </select>
-                )}
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+                <label className="field-label" style={{ margin: 0 }}>SSH 公钥 (可选，可从公钥簿选填或现场生成)</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {sshKeys.length > 0 && (
+                    <select
+                      className="select-control"
+                      style={{ width: 'auto', padding: '4px 10px', fontSize: 12 }}
+                      onChange={(e) => setForm({ ...form, sshPublicKey: e.target.value })}
+                      value={form.sshPublicKey}
+                    >
+                      <option value="">-- 不使用公钥 / 手动粘贴 --</option>
+                      {sshKeys.map((k) => <option key={k.id} value={k.publicKey}>{k.name} ({k.algorithm || 'SSH'})</option>)}
+                    </select>
+                  )}
+                  {onOpenGenerateKey && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      onClick={() => onOpenGenerateKey((generated) => setForm((old) => ({ ...old, sshPublicKey: generated.publicKey })))}
+                    >
+                      <KeyRound size={13} /> 生成新密钥对
+                    </button>
+                  )}
+                </div>
               </div>
               <input
                 className="input-control mono"
@@ -462,34 +1033,70 @@ function CreateVm({ accounts, sshKeys, onClose, onDone }) {
             </div>
           )}
 
-          {/* NSG 入站端口与全端口开关 */}
-          <div className="col-full surface-card" style={{ padding: 14, background: 'var(--bg-subtle)' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 10 }}>
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>网络安全组 (NSG) 放行端口</div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>创建后也可随时在实例详情页动态增删端口</div>
+          {/* 防火墙策略：DO 原生默认全端口放通（无需挂防火墙），Azure 默认 NSG 按需放行 */}
+          {isDo ? (
+            <div className="col-full surface-card" style={{ padding: 14, background: 'var(--bg-subtle)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>附加 DigitalOcean 云防火墙限制入站端口 (可选)</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                    {form.enableDoFirewall
+                      ? '已开启：将自动创建 Cloud Firewall 并仅放行下方勾选端口'
+                      : '当前关闭：保持 DigitalOcean 原生默认行为（不挂载防火墙，全部端口默认畅通）'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className={`switch-btn ${form.enableDoFirewall ? 'on' : ''}`}
+                  onClick={() => setForm({ ...form, enableDoFirewall: !form.enableDoFirewall })}
+                >
+                  <span />
+                </button>
               </div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {['22', '80', '443', '3389', '8080'].map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    disabled={form.allowAllPorts}
-                    className={`btn btn-sm ${form.ports.includes(p) && !form.allowAllPorts ? 'btn-primary' : 'btn-secondary'}`}
-                    onClick={() => togglePort(p)}
-                  >
-                    {form.ports.includes(p) && !form.allowAllPorts ? '✓ ' : '+ '}{p}
-                  </button>
-                ))}
+              {form.enableDoFirewall && (
+                <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border-base)', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {['22', '80', '443', '8080'].map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      className={`btn btn-sm ${form.ports.includes(p) ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={() => togglePort(p)}
+                    >
+                      {form.ports.includes(p) ? '✓ ' : '+ '}{p}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="col-full surface-card" style={{ padding: 14, background: 'var(--bg-subtle)' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 10 }}>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>网络安全组 (NSG) 放行端口</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>创建后也可随时在实例详情页动态增删端口</div>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {['22', '80', '443', '3389', '8080'].map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      disabled={form.allowAllPorts}
+                      className={`btn btn-sm ${form.ports.includes(p) && !form.allowAllPorts ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={() => togglePort(p)}
+                    >
+                      {form.ports.includes(p) && !form.allowAllPorts ? '✓ ' : '+ '}{p}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div style={{ paddingTop: 10, borderTop: '1px solid var(--border-base)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <div style={{ fontSize: 12, color: form.allowAllPorts ? 'var(--danger-text)' : 'var(--text-muted)' }}>
+                  放行全部入站端口 (Any / Any / *) {form.allowAllPorts ? '— 已开启全端口暴露' : ''}
+                </div>
+                <button type="button" className={`switch-btn ${form.allowAllPorts ? 'on' : ''}`} onClick={() => setForm({ ...form, allowAllPorts: !form.allowAllPorts })}><span /></button>
               </div>
             </div>
-            <div style={{ paddingTop: 10, borderTop: '1px solid var(--border-base)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-              <div style={{ fontSize: 12, color: form.allowAllPorts ? 'var(--danger-text)' : 'var(--text-muted)' }}>
-                放行全部入站端口 (Any / Any / *) {form.allowAllPorts ? '— 已开启全端口暴露' : ''}
-              </div>
-              <button type="button" className={`switch-btn ${form.allowAllPorts ? 'on' : ''}`} onClick={() => setForm({ ...form, allowAllPorts: !form.allowAllPorts })}><span /></button>
-            </div>
-          </div>
+          )}
 
           {/* Cloud-init 开机脚本模板 */}
           {!isWindows && (
@@ -517,7 +1124,7 @@ function CreateVm({ accounts, sshKeys, onClose, onDone }) {
         </div>
         <footer className="modal-foot">
           <button type="button" className="btn btn-secondary" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" disabled={busy || !form.subscriptionId}>
+          <button className="btn btn-primary" disabled={busy || !form.subscriptionId || (skuList.length > 0 && availableSkuCount === 0)}>
             {busy ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />}
             {busy ? '正在编排并配置实例…' : '开始创建'}
           </button>
@@ -621,6 +1228,7 @@ function SubscriptionPage({ context, onBack }) {
   const [loading, setLoading] = useState(true);
   const [location, setLocation] = useState('eastasia');
   const [quotas, setQuotas] = useState([]);
+  const [quotaQueried, setQuotaQueried] = useState(false);
   const [quotaLoading, setQuotaLoading] = useState(false);
   const [quotaError, setQuotaError] = useState('');
   const [quotaSearch, setQuotaSearch] = useState('');
@@ -634,18 +1242,25 @@ function SubscriptionPage({ context, onBack }) {
     api(`${base}/cost`).then(setCost).catch((err) => setCostError(err.message)).finally(() => setCostLoading(false));
   }, [base]);
 
-  const loadQuotas = async () => {
+  const loadQuotas = async (forceRefresh = false, targetLocation = location) => {
     setQuotaLoading(true);
     setQuotaError('');
     try {
-      setQuotas(await api(`${base}/quotas?location=${encodeURIComponent(location)}`));
+      const rows = await api(`${base}/quotas?location=${encodeURIComponent(targetLocation)}${forceRefresh ? '&refresh=1' : ''}`);
+      setQuotas(Array.isArray(rows) ? rows : []);
+      setQuotaQueried(true);
     } catch (err) {
       setQuotaError(err.message);
       setQuotas([]);
+      setQuotaQueried(true);
     } finally {
       setQuotaLoading(false);
     }
   };
+
+  useEffect(() => {
+    loadQuotas(false, location);
+  }, [base, location]);
 
   const money = (v) => new Intl.NumberFormat('zh-CN', { style: 'currency', currency: cost?.currency || 'USD', maximumFractionDigits: 2 }).format(v || 0);
   const visibleQuotas = useMemo(
@@ -736,8 +1351,8 @@ function SubscriptionPage({ context, onBack }) {
                 <select className="select-control" style={{ width: 160 }} value={location} onChange={(e) => setLocation(e.target.value)}>
                   {regions.map((r) => <option key={r} value={r}>{r}</option>)}
                 </select>
-                <button type="button" className="btn btn-primary" onClick={loadQuotas} disabled={quotaLoading}>
-                  {quotaLoading ? <LoaderCircle className="spin" size={15} /> : <Search size={15} />} 查询配额
+                <button type="button" className="btn btn-primary" onClick={() => loadQuotas(true, location)} disabled={quotaLoading}>
+                  {quotaLoading ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />} {quotaLoading ? '正在查询激活…' : '强制刷新配额'}
                 </button>
                 {quotas.length > 0 && (
                   <>
@@ -747,13 +1362,23 @@ function SubscriptionPage({ context, onBack }) {
                 )}
               </div>
             </div>
-            {quotaError && <div style={{ padding: 16, color: 'var(--danger-text)', fontSize: 13 }}>{quotaError}</div>}
-            {quotas.length > 0 ? (
+            {quotaLoading && !quotas.length ? (
+              <div style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+                <LoaderCircle className="spin" size={16} /> 正在向 Azure 查询 {location} 区域配额（新订阅首次查询会自动激活计算与网络提供程序，约需 10~30 秒）…
+              </div>
+            ) : quotaError ? (
+              <div style={{ padding: 20, color: 'var(--warn-text)', background: 'var(--warn-bg)', fontSize: 13, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <span><CircleAlert size={16} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />{quotaError}</span>
+                <button type="button" className="btn btn-sm btn-secondary" onClick={() => loadQuotas(true, location)}>重试查询</button>
+              </div>
+            ) : quotas.length > 0 ? (
               <div className="table-scroll">
                 <table className="fleet-table">
                   <thead><tr><th>配额名称</th><th>提供程序</th><th>已使用</th><th>上限</th><th>使用率</th></tr></thead>
                   <tbody>
-                    {visibleQuotas.map((q) => {
+                    {visibleQuotas.length === 0 ? (
+                      <tr><td colSpan="5" style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)' }}>当前筛选条件下无匹配项（共读取到 {quotas.length} 项配额）</td></tr>
+                    ) : visibleQuotas.map((q) => {
                       const pct = q.limit ? Math.min(100, (q.current / q.limit) * 100) : 0;
                       return (
                         <tr key={`${q.provider}-${q.key}`}>
@@ -775,8 +1400,12 @@ function SubscriptionPage({ context, onBack }) {
                   </tbody>
                 </table>
               </div>
-            ) : !quotaLoading && (
-              <div style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>选择区域并点击「查询配额」获取实时水位</div>
+            ) : quotaQueried ? (
+              <div style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+                Azure 在区域 <code>{location}</code> 返回了 0 项配额数据（常见于学生/免费试用订阅未开放该区域，或资源提供程序刚完成注册）。请尝试切换至 <code>japaneast</code>、<code>southeastasia</code> 或 <code>eastus</code> 后点击「强制刷新配额」。
+              </div>
+            ) : (
+              <div style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>选择区域以读取实时配额水位</div>
             )}
           </section>
         </>
@@ -836,16 +1465,23 @@ function App() {
   const [authState, setAuthState] = useState({ checking: true, enabled: false, authenticated: true, source: null });
   const [mobileOpen, setMobileOpen] = useState(false);
   const [activePage, setActivePage] = useState('overview');
-  const [accounts, setAccounts] = useState([]);
-  const [vms, setVms] = useState([]);
+  const [accounts, setAccounts] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('azure-fleet-accounts-snap') || '[]'); } catch { return []; }
+  });
+  const [vms, setVms] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('azure-fleet-vms-snap') || '[]'); } catch { return []; }
+  });
   const [sshKeys, setSshKeys] = useState([]);
   const [errors, setErrors] = useState([]);
   const [selected, setSelected] = useState(new Set());
   const [search, setSearch] = useState('');
+  const [providerFilter, setProviderFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [regionFilter, setRegionFilter] = useState('all');
   const [accountFilter, setAccountFilter] = useState('all');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => {
+    try { return !JSON.parse(localStorage.getItem('azure-fleet-vms-snap') || '[]').length; } catch { return true; }
+  });
   const [modal, setModal] = useState(null);
   const [toast, setToast] = useState(null);
   const [menu, setMenu] = useState(null);
@@ -884,11 +1520,45 @@ function App() {
     return () => { onAuthRequiredCallback = null; };
   }, []);
 
+  const [keyGenCallback, setKeyGenCallback] = useState(null);
+
   useEffect(() => {
     if (!toast) return undefined;
     const timer = setTimeout(() => setToast(null), 4400);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    if (!menu) return undefined;
+    const closeMenu = () => setMenu(null);
+    const onKeyDown = (e) => { if (e.key === 'Escape') setMenu(null); };
+    window.addEventListener('scroll', closeMenu, true);
+    window.addEventListener('resize', closeMenu);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('scroll', closeMenu, true);
+      window.removeEventListener('resize', closeMenu);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menu]);
+
+  const toggleVmRowMenu = (e, vm) => {
+    e.stopPropagation();
+    if (menu?.vm?.id === vm.id) {
+      setMenu(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const estimatedHeight = 240;
+    const openUpward = window.innerHeight - rect.bottom < estimatedHeight && rect.top > estimatedHeight;
+    setMenu({
+      vm,
+      right: Math.max(12, window.innerWidth - rect.right),
+      ...(openUpward
+        ? { bottom: window.innerHeight - rect.top + 6, top: 'auto' }
+        : { top: rect.bottom + 6, bottom: 'auto' }),
+    });
+  };
 
   const loadAccounts = async (force = false) => {
     const rows = await api('/api/accounts');
@@ -899,7 +1569,11 @@ function App() {
       map[rows[idx].id] = res.status === 'fulfilled' ? res.value : { ...rows[idx], status: 'error', error: res.reason.message, subscriptions: [] };
     });
     setAccountOverviews(map);
-    setAccounts((cur) => cur.map((acc) => (map[acc.id]?.email ? { ...acc, name: map[acc.id].name, email: map[acc.id].email } : acc)));
+    setAccounts((cur) => {
+      const next = cur.map((acc) => (map[acc.id]?.email ? { ...acc, name: map[acc.id].name, email: map[acc.id].email } : acc));
+      try { localStorage.setItem('azure-fleet-accounts-snap', JSON.stringify(next)); } catch {}
+      return next;
+    });
   };
 
   const loadAccountCost = async (account) => {
@@ -928,11 +1602,14 @@ function App() {
   const loadSshKeys = () => api('/api/ssh-keys').then(setSshKeys).catch(() => {});
   const loadCacheInfo = () => api('/api/cache').then(setCacheInfo).catch(() => {});
   const loadVms = async (force = false) => {
-    setLoading(true);
+    if (force || !vms.length) setLoading(true);
     try {
       const data = await api(`/api/vms${force ? '?refresh=1' : ''}`);
       setVms(data.items);
       setErrors(data.errors);
+      try { localStorage.setItem('azure-fleet-vms-snap', JSON.stringify(data.items)); } catch {}
+      loadCacheInfo();
+      if (force) setToast({ type: 'success', message: `已从云端同步最新实例状态（共 ${data.items.length} 台）` });
     } catch (err) {
       setToast({ type: 'error', message: err.message });
     } finally {
@@ -956,16 +1633,24 @@ function App() {
       });
   }, []);
 
+  const allKnownRegions = useMemo(() => {
+    const set = new Set(regions);
+    vms.forEach((vm) => { if (vm.location) set.add(vm.location); });
+    return Array.from(set);
+  }, [vms]);
+
   const filtered = useMemo(() => vms.filter((vm) => {
+    const vmProv = vm.provider || 'azure';
+    if (providerFilter !== 'all' && vmProv !== providerFilter) return false;
     if (statusFilter === 'running' && vm.powerState !== 'running') return false;
-    if (statusFilter === 'deallocated' && vm.powerState !== 'deallocated') return false;
+    if (statusFilter === 'deallocated' && vm.powerState !== 'deallocated' && vm.powerState !== 'stopped') return false;
     if (regionFilter !== 'all' && vm.location !== regionFilter) return false;
     if (accountFilter !== 'all' && vm.accountId !== accountFilter) return false;
-    return [vm.name, vm.publicIp, vm.privateIp, vm.size, vm.accountName, vm.subscriptionName, vm.resourceGroup, vm.location]
+    return [vm.name, vm.publicIp, vm.privateIp, vm.size, vm.accountName, vm.subscriptionName, vm.resourceGroup, vm.location, vmProv]
       .join(' ')
       .toLowerCase()
       .includes(search.toLowerCase());
-  }), [vms, search, statusFilter, regionFilter, accountFilter]);
+  }), [vms, search, providerFilter, statusFilter, regionFilter, accountFilter]);
 
   const selectedVms = vms.filter((vm) => selected.has(vm.id));
   const toggleAll = () => setSelected(selected.size === filtered.length && filtered.length > 0 ? new Set() : new Set(filtered.map((vm) => vm.id)));
@@ -1136,7 +1821,7 @@ function App() {
   const pageMeta = {
     overview: ['核心工作台 / 全局概览', '全局资源与运行概览'],
     vms: ['核心工作台 / 虚拟机实例', '跨账号虚拟机实例'],
-    accounts: ['核心工作台 / 账号与订阅', 'Azure 服务主体与订阅'],
+    accounts: ['核心工作台 / 云账号管理', 'Azure 与 DigitalOcean 账号'],
     settings: ['系统与安全 / 设置', '安全认证、SSH 公钥簿、告警与代理'],
     vmDetail: ['虚拟机实例 / 详情', vmDetail?.name || '实例详情与运维终端'],
     subscriptionDetail: ['账号与订阅 / 详情', subscriptionContext?.subscription?.name || '订阅配额与费用'],
@@ -1151,7 +1836,7 @@ function App() {
           <div className="brand-logo"><Cloud size={20} /></div>
           <div>
             <div className="brand-title">Azure Fleet</div>
-            <div className="brand-sub">多订阅云主机控制台</div>
+            <div className="brand-sub">Azure · DO 双云开机面板</div>
           </div>
         </div>
 
@@ -1178,7 +1863,7 @@ function App() {
         <div className="sidebar-footer">
           <div className="encrypt-card">
             <div className="encrypt-status" style={{ whiteSpace: 'nowrap' }}>
-              <span><i className="encrypt-dot" />AES-256-GCM</span>
+              <span><i className="encrypt-dot" />SQLite · AES-256</span>
               <span className="mono" style={{ color: 'var(--text-muted)', fontWeight: 400, fontSize: 11 }}>{authState.enabled ? '已加锁' : '本机直入'}</span>
             </div>
             <div className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -1251,7 +1936,7 @@ function App() {
 
                 <div className="surface-card kpi-card">
                   <div className="kpi-top">
-                    <div><div className="kpi-label">已绑定服务主体</div><div className="kpi-value tabular">{accounts.length}</div></div>
+                    <div><div className="kpi-label">已绑定云账号 (AZ / DO)</div><div className="kpi-value tabular">{accounts.length}</div></div>
                     <div className="kpi-icon violet"><ShieldCheck size={20} /></div>
                   </div>
                   <div className="kpi-foot">
@@ -1304,7 +1989,7 @@ function App() {
                           <div key={vm.id} style={{ padding: '13px 20px', borderBottom: '1px solid var(--border-base)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                             <div>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                <button type="button" className="text-link" style={{ color: 'var(--text-primary)', fontWeight: 600 }} onClick={() => openVmDetail(vm)}>{vm.name}</button>
+                                <ProviderBadge provider={vm.provider} /><button type="button" className="text-link" style={{ color: 'var(--text-primary)', fontWeight: 600 }} onClick={() => openVmDetail(vm)}>{vm.name}</button>
                                 <span className={`badge ${st.cls}`}><span className="badge-dot" />{st.label}</span>
                                 {vm.priority === 'Spot' && <span className="badge badge-info">Spot</span>}
                               </div>
@@ -1363,25 +2048,32 @@ function App() {
             <section className="surface-card">
               <div style={{ padding: 18, borderBottom: '1px solid var(--border-base)' }} className="stack-md">
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                  <div className="seg-group">
-                    <button type="button" className={`seg-btn ${statusFilter === 'all' ? 'active' : ''}`} onClick={() => setStatusFilter('all')}>全部 ({vms.length})</button>
-                    <button type="button" className={`seg-btn ${statusFilter === 'running' ? 'active' : ''}`} onClick={() => setStatusFilter('running')}>运行中 ({runningCount})</button>
-                    <button type="button" className={`seg-btn ${statusFilter === 'deallocated' ? 'active' : ''}`} onClick={() => setStatusFilter('deallocated')}>已释放 ({vms.filter((v) => v.powerState === 'deallocated').length})</button>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    <div className="seg-group">
+                      <button type="button" className={`seg-btn ${providerFilter === 'all' ? 'active' : ''}`} onClick={() => setProviderFilter('all')}>全部云 ({vms.length})</button>
+                      <button type="button" className={`seg-btn ${providerFilter === 'azure' ? 'active' : ''}`} onClick={() => setProviderFilter('azure')}>Azure ({vms.filter((v) => (v.provider || 'azure') === 'azure').length})</button>
+                      <button type="button" className={`seg-btn ${providerFilter === 'digitalocean' ? 'active' : ''}`} onClick={() => setProviderFilter('digitalocean')}>DigitalOcean ({vms.filter((v) => v.provider === 'digitalocean').length})</button>
+                    </div>
+                    <div className="seg-group">
+                      <button type="button" className={`seg-btn ${statusFilter === 'all' ? 'active' : ''}`} onClick={() => setStatusFilter('all')}>全部状态</button>
+                      <button type="button" className={`seg-btn ${statusFilter === 'running' ? 'active' : ''}`} onClick={() => setStatusFilter('running')}>运行中 ({runningCount})</button>
+                      <button type="button" className={`seg-btn ${statusFilter === 'deallocated' ? 'active' : ''}`} onClick={() => setStatusFilter('deallocated')}>停止/释放 ({vms.length - runningCount})</button>
+                    </div>
                   </div>
                   <button type="button" className="btn btn-sm btn-secondary" onClick={() => loadVms(true)}>
-                    <RefreshCw size={14} className={loading ? 'spin' : ''} /> 从 Azure 刷新
+                    <RefreshCw size={14} className={loading ? 'spin' : ''} /> 同步最新实例
                   </button>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
-                  <input className="input-control" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索名称、公网 IP、规格或资源组…" />
+                  <input className="input-control" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索名称、公网 IP、规格或机房…" />
                   <select className="select-control" value={accountFilter} onChange={(e) => setAccountFilter(e.target.value)}>
                     <option value="all">全部账号</option>
-                    {accounts.map((a) => <option key={a.id} value={a.id}>{a.email || a.name}</option>)}
+                    {accounts.map((a) => <option key={a.id} value={a.id}>[{a.provider === 'digitalocean' ? 'DO' : 'Azure'}] {a.email || a.name}</option>)}
                   </select>
                   <select className="select-control" value={regionFilter} onChange={(e) => setRegionFilter(e.target.value)}>
-                    <option value="all">全部区域</option>
-                    {regions.map((r) => <option key={r} value={r}>{r}</option>)}
+                    <option value="all">全部区域 / 机房</option>
+                    {allKnownRegions.map((r) => <option key={r} value={r}>{r}</option>)}
                   </select>
                 </div>
 
@@ -1442,7 +2134,7 @@ function App() {
                               <div className="kpi-icon sky" style={{ width: 34, height: 34 }}>{vm.os === 'Windows' ? <Monitor size={16} /> : <Server size={16} />}</div>
                               <div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                  <button type="button" className="text-link" style={{ color: 'var(--text-primary)', fontWeight: 600, fontSize: 14 }} onClick={() => openVmDetail(vm)}>{vm.name}</button>
+                                  <ProviderBadge provider={vm.provider} /><button type="button" className="text-link" style={{ color: 'var(--text-primary)', fontWeight: 600, fontSize: 14 }} onClick={() => openVmDetail(vm)}>{vm.name}</button>
                                   {vm.priority === 'Spot' && <span className="badge badge-info">Spot</span>}
                                 </div>
                                 <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}><code>{vm.size}</code> · {vm.resourceGroup}</div>
@@ -1476,20 +2168,22 @@ function App() {
                             <div style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{vm.accountName}</div>
                             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{vm.location} · {vm.subscriptionName}</div>
                           </td>
-                          <td style={{ textAlign: 'right', position: 'relative' }} onClick={(e) => e.stopPropagation()}>
-                            <button type="button" className="icon-btn-ghost" onClick={() => setMenu(menu === vm.id ? null : vm.id)}>
-                              <MoreHorizontal size={18} />
-                            </button>
-                            {menu === vm.id && (
-                              <div className="dropdown-menu">
-                                <button type="button" className="dropdown-item" onClick={() => openVmDetail(vm)}><Terminal size={15} /> 详情与在线终端</button>
-                                <button type="button" className="dropdown-item" onClick={() => handleRotatePublicIp(vm)}><RefreshCw size={15} /> 更换静态公网 IP</button>
-                                <button type="button" className="dropdown-item" onClick={() => executeVmAction('start', [vm])}><Play size={15} /> 启动</button>
-                                <button type="button" className="dropdown-item" onClick={() => executeVmAction('restart', [vm])}><RotateCw size={15} /> 重启</button>
-                                <button type="button" className="dropdown-item" onClick={() => executeVmAction('deallocate', [vm])}><Square size={15} /> 停止并释放</button>
-                                <button type="button" className="dropdown-item danger" onClick={() => { setMenu(null); setModal({ type: 'confirmDeleteVms', targets: [vm] }); }}><Trash2 size={15} /> 删除实例与磁盘</button>
-                              </div>
-                            )}
+                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
+                              {vm.powerState === 'running' ? (
+                                <button type="button" className="btn btn-sm btn-secondary" onClick={() => executeVmAction('deallocate', [vm])}>{vm.provider === 'digitalocean' ? '关机' : '释放'}</button>
+                              ) : (
+                                <button type="button" className="btn btn-sm btn-secondary" onClick={() => executeVmAction('start', [vm])}>启动</button>
+                              )}
+                              <button
+                                type="button"
+                                className="icon-btn-ghost"
+                                aria-label="更多操作"
+                                onClick={(e) => toggleVmRowMenu(e, vm)}
+                              >
+                                <MoreHorizontal size={18} />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1515,7 +2209,7 @@ function App() {
                       <div className="kpi-icon sky"><Server size={22} /></div>
                       <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <h2 style={{ margin: 0, fontSize: 20 }}>{vmDetail.name}</h2>
+                          <ProviderBadge provider={vmDetail.provider} /><h2 style={{ margin: 0, fontSize: 20 }}>{vmDetail.name}</h2>
                           <span className={`badge ${(stateMeta[vmDetail.powerState] || stateMeta.unknown).cls}`}>
                             <span className="badge-dot" />{(stateMeta[vmDetail.powerState] || stateMeta.unknown).label}
                           </span>
@@ -1747,7 +2441,7 @@ function App() {
             <div className="stack-lg">
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                 <div>
-                  <h2 style={{ margin: 0, fontSize: 16 }}>已绑定的服务主体账号 ({accounts.length})</h2>
+                  <h2 style={{ margin: 0, fontSize: 16 }}>已绑定的云平台账号 ({accounts.length})</h2>
                   <p style={{ margin: '2px 0 0', fontSize: 13, color: 'var(--text-muted)' }}>点击订阅条目可查看月度账单明细与区域 vCPU 配额</p>
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -1759,6 +2453,7 @@ function App() {
               <div className="two-col-grid">
                 {accounts.map((account) => {
                   const overview = accountOverviews[account.id];
+                  const isDoAcc = account.provider === 'digitalocean';
                   const accountVms = vms.filter((v) => v.accountId === account.id);
                   const connected = overview?.status === 'connected';
                   const accountCost = accountCosts[account.id];
@@ -1767,22 +2462,33 @@ function App() {
                       <div className="stack-md">
                         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
                           <div>
-                            <h3 style={{ margin: 0, fontSize: 16 }}>{overview?.email || account.email || account.name}</h3>
-                            <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 3 }}>
-                              {overview?.displayName || account.name} · AppID {account.appId.slice(0, 8)}…
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <ProviderBadge provider={account.provider} />
+                              <h3 style={{ margin: 0, fontSize: 16 }}>{overview?.email || account.email || account.name}</h3>
+                            </div>
+                            <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+                              {overview?.displayName || account.name} · {isDoAcc ? `UUID ${account.appId.slice(0, 8)}…` : `AppID ${account.appId.slice(0, 8)}…`}
                             </div>
                           </div>
                           <span className={`badge ${connected ? 'badge-running' : 'badge-warn'}`}>
-                            <span className="badge-dot" />{overview ? (connected ? '连接正常' : '连接异常') : '检查中'}
+                            <span className="badge-dot" />{overview ? (connected ? '状态正常' : (overview.accountStatus || '状态异常')) : '检查中'}
                           </span>
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)' }}>
-                          <div><div style={{ fontSize: 12, color: 'var(--text-muted)' }}>订阅数</div><strong style={{ fontSize: 17 }}>{overview?.subscriptionCount ?? '—'}</strong></div>
-                          <div><div style={{ fontSize: 12, color: 'var(--text-muted)' }}>虚拟机</div><strong style={{ fontSize: 17 }}>{accountVms.length}</strong></div>
                           <div>
-                            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>本月账单</div>
-                            {accountCost && !accountCost.loading && !accountCost.error ? (
+                            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{isDoAcc ? 'Droplet 限额' : '订阅数'}</div>
+                            <strong style={{ fontSize: 17 }}>{isDoAcc ? `${overview?.dropletCount ?? accountVms.length}/${overview?.dropletLimit ?? '—'}` : (overview?.subscriptionCount ?? '—')}</strong>
+                          </div>
+                          <div><div style={{ fontSize: 12, color: 'var(--text-muted)' }}>当前实例</div><strong style={{ fontSize: 17 }}>{accountVms.length}</strong></div>
+                          <div>
+                            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>本月消费</div>
+                            {isDoAcc && overview?.monthToDateUsage != null ? (
+                              <div>
+                                <strong style={{ fontSize: 14, color: 'var(--accent)' }}>${Number(overview.monthToDateUsage).toFixed(2)}</strong>
+                                {overview.accountBalance != null && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>账单余额 ${Number(overview.accountBalance).toFixed(2)}</div>}
+                              </div>
+                            ) : accountCost && !accountCost.loading && !accountCost.error ? (
                               <strong style={{ fontSize: 14, color: 'var(--accent)' }}>
                                 {new Intl.NumberFormat('zh-CN', { style: 'currency', currency: accountCost.currency, maximumFractionDigits: 2 }).format(accountCost.actual)}
                               </strong>
@@ -1854,35 +2560,113 @@ function App() {
                 </div>
               </section>
 
-              {/* SSH Keybook */}
+              {/* SSH Keybook with Generate & Multi-Cloud Export */}
               <section className="surface-card" style={{ padding: 24 }}>
-                <h2 style={{ margin: '0 0 6px', fontSize: 16 }}>SSH 公钥簿 ({sshKeys.length})</h2>
-                <p style={{ margin: '0 0 16px', fontSize: 13, color: 'var(--text-muted)' }}>保存常用 SSH 公钥，新建 Linux 虚拟机时可一键选填</p>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, marginBottom: 16 }}>
+                  <div>
+                    <h2 style={{ margin: '0 0 6px', fontSize: 16 }}>SSH 密钥簿 · 生成与跨云导出 ({sshKeys.length})</h2>
+                    <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+                      采用标准 OpenSSH 格式存储在本地 SQLite 数据库，生成的公钥与私钥可通用部署于 Azure、阿里云、腾讯云、AWS、GCP 及任意 Linux 服务器
+                    </p>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    {sshKeys.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        onClick={async () => {
+                          try {
+                            const res = await api('/api/ssh-keys/export/authorized-keys');
+                            downloadTextFile('authorized_keys', res.content);
+                            setToast({ type: 'success', message: `已导出全部 ${res.count} 把公钥为 authorized_keys 文件` });
+                          } catch (err) {
+                            setToast({ type: 'error', message: err.message });
+                          }
+                        }}
+                      >
+                        <Download size={14} /> 导出 authorized_keys 合集
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => setKeyGenCallback(() => async () => { await loadSshKeys(); })}
+                    >
+                      <KeyRound size={14} /> 一键生成密钥对
+                    </button>
+                  </div>
+                </div>
+
                 {sshKeys.length > 0 && (
                   <div className="stack-md" style={{ marginBottom: 16 }}>
                     {sshKeys.map((k) => (
-                      <div key={k.id} style={{ padding: '10px 14px', borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontWeight: 600, fontSize: 13 }}>{k.name}</div>
-                          <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{k.publicKey}</div>
+                      <div key={k.id} style={{ padding: '12px 14px', borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                        <div style={{ minWidth: 0, flex: '1 1 260px' }}>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                            <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>{k.name}</span>
+                            <span className="badge badge-info" style={{ padding: '1px 8px', fontSize: 11 }}>{k.algorithm || 'SSH'}</span>
+                            {k.hasPrivateKey && <span className="badge badge-running" style={{ padding: '1px 8px', fontSize: 11 }}>含加密私钥</span>}
+                            {k.fingerprint && k.fingerprint !== '—' && (
+                              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{k.fingerprint}</span>
+                            )}
+                          </div>
+                          <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 4 }}>{k.publicKey}</div>
                         </div>
-                        <button
-                          type="button"
-                          className="icon-btn-ghost"
-                          style={{ color: 'var(--danger-text)' }}
-                          onClick={async () => {
-                            await api(`/api/ssh-keys/${k.id}`, { method: 'DELETE' });
-                            await loadSshKeys();
-                          }}
-                        >
-                          <Trash2 size={15} />
-                        </button>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => { copyToClipboard(k.publicKey); setToast({ type: 'success', message: `已复制「${k.name}」公钥` }); }}
+                          >
+                            <Copy size={13} /> 复制公钥
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => { downloadTextFile(`${safeFileStem(k.name)}.pub`, `${k.publicKey}
+`); setToast({ type: 'success', message: `已导出 ${safeFileStem(k.name)}.pub` }); }}
+                          >
+                            <Download size={13} /> .pub
+                          </button>
+                          {k.hasPrivateKey && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-secondary"
+                              onClick={async () => {
+                                try {
+                                  const res = await api(`/api/ssh-keys/${k.id}/private-key`);
+                                  downloadTextFile(`${res.filenameBase}.pem`, res.privateKey);
+                                  setToast({ type: 'success', message: `已导出私钥 ${res.filenameBase}.pem，请妥善保管` });
+                                } catch (err) {
+                                  setToast({ type: 'error', message: err.message });
+                                }
+                              }}
+                            >
+                              <KeyRound size={13} /> 导出私钥 (.pem)
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="icon-btn-ghost"
+                            style={{ color: 'var(--danger-text)' }}
+                            title="删除此密钥"
+                            onClick={async () => {
+                              await api(`/api/ssh-keys/${k.id}`, { method: 'DELETE' });
+                              await loadSshKeys();
+                              setToast({ type: 'success', message: `已从密钥簿移除「${k.name}」` });
+                            }}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
                 )}
+
                 <form
                   className="stack-md"
+                  style={{ paddingTop: sshKeys.length ? 14 : 0, borderTop: sshKeys.length ? '1px solid var(--border-base)' : 'none' }}
                   onSubmit={async (e) => {
                     e.preventDefault();
                     try {
@@ -1890,18 +2674,19 @@ function App() {
                       setNewKeyName('');
                       setNewKeyValue('');
                       await loadSshKeys();
-                      setToast({ type: 'success', message: 'SSH 公钥已加入密钥簿' });
+                      setToast({ type: 'success', message: '外部 SSH 公钥已导入密钥簿' });
                     } catch (err) {
                       setToast({ type: 'error', message: err.message });
                     }
                   }}
                 >
+                  <div className="field-label" style={{ marginBottom: -4 }}>或手动导入已有公钥</div>
                   <div className="form-grid">
                     <input className="input-control" required value={newKeyName} onChange={(e) => setNewKeyName(e.target.value)} placeholder="备注名称（如 MacBook Pro）" />
                     <input className="input-control mono" required value={newKeyValue} onChange={(e) => setNewKeyValue(e.target.value)} placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5..." />
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                    <button className="btn btn-primary"><Plus size={15} /> 添加公钥</button>
+                    <button className="btn btn-secondary"><Plus size={15} /> 导入已有公钥</button>
                   </div>
                 </form>
               </section>
@@ -2040,55 +2825,158 @@ function App() {
                 )}
               </section>
 
-              {/* Global Proxy & Cache */}
+              {/* Card A: Global SOCKS5 / SOCKS5H Proxy */}
               <section className="surface-card" style={{ padding: 24 }}>
-                <h2 style={{ margin: '0 0 6px', fontSize: 16 }}>全局 SOCKS5 / SOCKS5H 代理与本地缓存</h2>
-                <p style={{ margin: '0 0 16px', fontSize: 13, color: 'var(--text-muted)' }}>当前全局代理：<code>{settings.proxy || '直连'}</code> · 内存有效缓存 {cacheInfo.validCount} 项</p>
-                <form
-                  className="stack-md"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    try {
-                      await api('/api/settings/proxy', { method: 'PATCH', body: JSON.stringify({ proxy: globalProxyInput }) });
-                      setGlobalProxyInput('');
-                      await loadSettings();
-                      setToast({ type: 'success', message: '全局代理已验证并保存' });
-                    } catch (err) {
-                      setToast({ type: 'error', message: err.message });
-                    }
-                  }}
-                >
-                  <input className="input-control mono" value={globalProxyInput} onChange={(e) => setGlobalProxyInput(e.target.value)} placeholder="socks5h://user:password@127.0.0.1:1080" />
-                  <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 }}>
-                    <button type="button" className="btn btn-danger" onClick={() => setModal({ type: 'confirmClearCache' })}>
-                      <Trash2 size={15} /> 清除资源缓存
-                    </button>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      {settings.proxy && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={async () => {
-                            await api('/api/settings/proxy', { method: 'PATCH', body: JSON.stringify({ proxy: '' }) });
-                            await loadSettings();
-                            setToast({ type: 'success', message: '全局代理已清除' });
-                          }}
-                        >
-                          清除代理
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14 }}>
+                  <div className="kpi-icon amber"><Globe2 size={20} /></div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <h2 style={{ margin: '0 0 6px', fontSize: 16 }}>全局 SOCKS5 / SOCKS5H 网络代理</h2>
+                    <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--text-muted)' }}>
+                      所有未单独指定代理的 Azure 与 DigitalOcean 账号默认走此通道请求官方 API（账号级独立代理优先级更高）。
+                    </p>
+                    <div style={{ padding: '12px 14px', borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 14 }}>
+                      <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>当前生效全局代理</span>
+                      <span className="mono" style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>{settings.proxy || '未配置 (本机直连)'}</span>
+                    </div>
+                    <form
+                      className="stack-md"
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        try {
+                          await api('/api/settings/proxy', { method: 'PATCH', body: JSON.stringify({ proxy: globalProxyInput }) });
+                          setGlobalProxyInput('');
+                          await loadSettings();
+                          setToast({ type: 'success', message: '全局代理已验证连通性并保存' });
+                        } catch (err) {
+                          setToast({ type: 'error', message: err.message });
+                        }
+                      }}
+                    >
+                      <div>
+                        <label className="field-label">更新 SOCKS5 代理地址</label>
+                        <input className="input-control mono" value={globalProxyInput} onChange={(e) => setGlobalProxyInput(e.target.value)} placeholder="socks5h://user:password@127.0.0.1:1080" />
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
+                        {settings.proxy && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={async () => {
+                              await api('/api/settings/proxy', { method: 'PATCH', body: JSON.stringify({ proxy: '' }) });
+                              await loadSettings();
+                              setToast({ type: 'success', message: '已切换为本机直连' });
+                            }}
+                          >
+                            切换为直连
+                          </button>
+                        )}
+                        <button className="btn btn-primary" disabled={!globalProxyInput.trim()}>
+                          <Check size={15} /> 测试连通性并保存
                         </button>
-                      )}
-                      <button className="btn btn-primary" disabled={!globalProxyInput.trim()}>测试并保存代理</button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              </section>
+
+              {/* Card B: SQLite Local Encrypted Database & Cache Management */}
+              <section className="surface-card" style={{ padding: 24 }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14 }}>
+                  <div className="kpi-icon emerald"><Database size={20} /></div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <h2 style={{ margin: '0 0 6px', fontSize: 16 }}>SQLite 本地加密数据库与缓存管理</h2>
+                    <p style={{ margin: '0 0 16px', fontSize: 13, color: 'var(--text-muted)' }}>
+                      所有云账号凭据、代理认证信息与托管私钥均通过 <code>AES-256-GCM</code> 字段级加密保存在本机 <code>{settings.storage?.fileName || '.data/azure-fleet.db'}</code>（SQLite WAL 模式）。实例列表默认持久化缓存 12 小时，刷新页面秒开无需重复请求云端。
+                    </p>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12, marginBottom: 16 }}>
+                      <div style={{ padding: 14, borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)' }}>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>持久化数据库引擎</div>
+                        <div className="mono" style={{ fontWeight: 600, fontSize: 13, marginTop: 4, color: 'var(--text-primary)' }}>
+                          SQLite (WAL){settings.storage?.sizeBytes ? ` · ${(settings.storage.sizeBytes / 1024).toFixed(1)} KB` : ''}
+                        </div>
+                      </div>
+                      <div style={{ padding: 14, borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)' }}>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>有效资源缓存</div>
+                        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 4, color: 'var(--text-primary)' }}>
+                          {cacheInfo.validCount} / {cacheInfo.totalCount} 项命中
+                        </div>
+                      </div>
+                      <div style={{ padding: 14, borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)' }}>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>凭据加密状态</div>
+                        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 4, color: 'var(--success-text)' }}>
+                          AES-256-GCM 启用中
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => {
+                          const snapshot = {
+                            exportedAt: new Date().toISOString(),
+                            accountsCount: accounts.length,
+                            vmsCount: vms.length,
+                            accounts,
+                            vms,
+                            sshPublicKeys: sshKeys.map(({ id, name, algorithm, fingerprint, publicKey, createdAt }) => ({ id, name, algorithm, fingerprint, publicKey, createdAt })),
+                          };
+                          downloadTextFile(`azure-fleet-snapshot-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(snapshot, null, 2));
+                          setToast({ type: 'success', message: '已导出脱敏资产快照 JSON（不含任何密钥或密码）' });
+                        }}
+                      >
+                        <Download size={15} /> 导出脱敏资产快照 (JSON)
+                      </button>
+                      <button type="button" className="btn btn-danger" onClick={() => setModal({ type: 'confirmClearCache' })}>
+                        <Trash2 size={15} /> 清空本地资源缓存
+                      </button>
                     </div>
                   </div>
-                </form>
+                </div>
               </section>
             </div>
           )}
         </main>
       </div>
 
+      {menu?.vm && (
+        <div
+          className="dropdown-menu-floating"
+          style={{ top: menu.top, bottom: menu.bottom, right: menu.right }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button type="button" className="dropdown-item" onClick={() => { const v = menu.vm; setMenu(null); openVmDetail(v); }}><Terminal size={15} /> 详情与在线终端</button>
+          <button type="button" className="dropdown-item" onClick={() => handleRotatePublicIp(menu.vm)}><RefreshCw size={15} /> 更换静态公网 IP</button>
+          <button type="button" className="dropdown-item" onClick={() => executeVmAction('start', [menu.vm])}><Play size={15} /> 启动实例</button>
+          <button type="button" className="dropdown-item" onClick={() => executeVmAction('restart', [menu.vm])}><RotateCw size={15} /> 重启实例</button>
+          <button type="button" className="dropdown-item" onClick={() => executeVmAction('deallocate', [menu.vm])}><Square size={15} /> 停止并释放</button>
+          <button type="button" className="dropdown-item danger" onClick={() => { const v = menu.vm; setMenu(null); setModal({ type: 'confirmDeleteVms', targets: [v] }); }}><Trash2 size={15} /> 删除实例与磁盘</button>
+        </div>
+      )}
+
       {modal?.type === 'import' && <ImportAccounts onClose={() => setModal(null)} onDone={loadAccounts} />}
-      {modal?.type === 'create' && <CreateVm accounts={accounts} sshKeys={sshKeys} onClose={() => setModal(null)} onDone={(message) => { setToast({ type: 'success', message }); setTimeout(loadVms, 2500); }} />}
+      {modal?.type === 'create' && (
+        <CreateVm
+          accounts={accounts}
+          sshKeys={sshKeys}
+          onOpenGenerateKey={(afterCreate) => setKeyGenCallback(() => async (gen) => {
+            await loadSshKeys();
+            if (afterCreate) afterCreate(gen);
+          })}
+          onClose={() => setModal(null)}
+          onDone={(message) => { setToast({ type: 'success', message }); setTimeout(loadVms, 2500); }}
+        />
+      )}
+      {keyGenCallback && (
+        <GenerateSshKeyModal
+          onClose={() => setKeyGenCallback(null)}
+          onCreated={async (generated) => {
+            await keyGenCallback(generated);
+          }}
+        />
+      )}
       {modal?.type === 'proxy' && <ProxySettings account={modal.account} onClose={() => setModal(null)} onDone={loadAccounts} />}
       {modal?.type === 'profile' && <AccountProfile account={modal.account} onClose={() => setModal(null)} onDone={loadAccounts} />}
       {modal?.type === 'addNsgRule' && <AddNsgRuleModal vm={modal.vm} nsgId={modal.nsgId} onClose={() => setModal(null)} onSaved={async () => { await refreshCurrentVmDetail(); setToast({ type: 'success', message: 'NSG 端口规则已生效' }); }} />}
@@ -2107,7 +2995,7 @@ function App() {
       {modal?.type === 'confirmRemoveAccount' && (
         <ConfirmModal
           title="从面板移除此服务主体？"
-          description={`将从本地加密文件中移除账号 ${modal.account.email || modal.account.name}。Azure 云端资源不会被删除。`}
+          description={`将从本地 SQLite 加密数据库中移除账号 ${modal.account.email || modal.account.name}。Azure 云端资源不会被删除。`}
           confirmLabel="确认移除"
           onClose={() => setModal(null)}
           onConfirm={async () => {
@@ -2128,6 +3016,7 @@ function App() {
           onConfirm={async () => {
             setModal(null);
             await api('/api/cache', { method: 'DELETE' });
+            try { localStorage.removeItem('azure-fleet-vms-snap'); localStorage.removeItem('azure-fleet-accounts-snap'); } catch {}
             await loadCacheInfo();
             setToast({ type: 'success', message: '本地资源缓存已清空' });
           }}

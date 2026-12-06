@@ -1,7 +1,8 @@
 import axios from 'axios';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { loadSettings } from './store.js';
-import { invalidateCache, remember } from './cache.js';
+import { cacheGet, cacheSet, invalidateCache, remember } from './cache.js';
+import { CANDIDATE_REGIONS, evaluateRegionSkus } from './sku-evaluator.js';
 
 const management = 'https://management.azure.com';
 const api = {
@@ -38,32 +39,51 @@ function resolveEffectiveProxy(account) {
   return account?.proxy || loadSettings().proxy || process.env.AZURE_PANEL_PROXY || null;
 }
 
-function proxyAgent(account) {
+function isTransientStreamError(error) {
+  const msg = String(error?.message || '').toLowerCase();
+  const code = String(error?.code || '').toUpperCase();
+  return (
+    msg.includes('stream has been aborted') ||
+    msg.includes('aborted') ||
+    msg.includes('socket hang up') ||
+    msg.includes('premature close') ||
+    msg.includes('network socket disconnected') ||
+    ['ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE'].includes(code)
+  );
+}
+
+function proxyAgent(account, forceFresh = false) {
   const proxy = resolveEffectiveProxy(account);
   if (!proxy) return null;
   if (!/^socks5h?:\/\//i.test(proxy)) throw new Error('代理地址必须以 socks5:// 或 socks5h:// 开头');
+  if (forceFresh) proxyAgentCache.delete(proxy);
   let cached = proxyAgentCache.get(proxy);
   if (!cached) {
     if (proxyAgentCache.size > 64) proxyAgentCache.clear();
-    cached = new SocksProxyAgent(proxy);
+    // keepAlive: false prevents SOCKS5 proxies (Clash/sing-box/v2ray) from reusing half-closed TLS streams ('stream has been aborted')
+    cached = new SocksProxyAgent(proxy, { keepAlive: false, timeout: 60000 });
     proxyAgentCache.set(proxy, cached);
   }
   return cached;
 }
 
-async function http(account, config) {
-  const agent = proxyAgent(account);
+async function http(account, config, { forceFreshAgent = false } = {}) {
+  const agent = proxyAgent(account, forceFreshAgent);
   try {
     return await axios({
-      timeout: 45000,
+      timeout: 60000,
       validateStatus: () => true,
       proxy: false,
       ...(agent ? { httpAgent: agent, httpsAgent: agent } : {}),
       ...config,
+      headers: {
+        'accept-encoding': 'gzip, deflate',
+        connection: 'close',
+        ...(config?.headers || {}),
+      },
     });
   } catch (error) {
     if (error.code === 'ECONNREFUSED') throw new Error('SOCKS5 代理连接被拒绝');
-    if (error.code === 'ETIMEDOUT' || error.code === 'ECONNABORTED') throw new Error('代理或 Azure 请求超时');
     throw error;
   }
 }
@@ -159,16 +179,32 @@ async function requestRaw(account, token, pathname, options = {}) {
   }
 
   let activeToken = token;
-  const maxRetries = options.retries ?? 2;
+  const maxRetries = options.retries ?? 3;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    const response = await http(account, {
-      url: url.toString(),
-      timeout: options.timeout || 45000,
-      method: options.method || 'GET',
-      headers: { authorization: `Bearer ${activeToken}`, 'content-type': 'application/json' },
-      data: options.body,
-    });
+    let response;
+    try {
+      response = await http(
+        account,
+        {
+          url: url.toString(),
+          timeout: options.timeout || 60000,
+          method: options.method || 'GET',
+          headers: { authorization: `Bearer ${activeToken}`, 'content-type': 'application/json' },
+          data: options.body,
+        },
+        { forceFreshAgent: attempt > 0 }
+      );
+    } catch (netErr) {
+      if (attempt < maxRetries && isTransientStreamError(netErr)) {
+        await sleep(700 * (attempt + 1));
+        continue;
+      }
+      if (netErr.code === 'ETIMEDOUT' || netErr.code === 'ECONNABORTED') {
+        throw new Error('代理或 Azure 请求超时，请稍后重试');
+      }
+      throw netErr;
+    }
 
     if (response.status === 401 && attempt === 0 && account?.appId) {
       activeToken = await getToken(account, { forceRefresh: true });
@@ -426,23 +462,253 @@ export async function getSubscriptionOverview(account, subscriptionId, force = f
   }, force);
 }
 
-export async function getRegionalQuotas(account, subscriptionId, location, force = false) {
-  return remember(`quotas:${account.id}:${subscriptionId}:${location}`, 30 * 60 * 1000, async () => {
-    const token = await getToken(account);
-    const compute = await allPages(account, token, `/subscriptions/${subscriptionId}/providers/Microsoft.Compute/locations/${encodeURIComponent(location)}/usages`, api.compute);
-    let network = [];
+async function ensureProvidersRegistered(account, token, subscriptionId, namespaces = ['Microsoft.Compute', 'Microsoft.Network']) {
+  const states = await Promise.all(namespaces.map(async (ns) => {
     try {
-      network = await allPages(account, token, `/subscriptions/${subscriptionId}/providers/Microsoft.Network/locations/${encodeURIComponent(location)}/usages`, api.network);
-    } catch { /* Network usage support varies by subscription */ }
-    return [...compute.map((item) => ({ ...item, provider: 'Compute' })), ...network.map((item) => ({ ...item, provider: 'Network' }))].map((item) => ({
-      name: item.name?.localizedValue || item.name?.value || 'Unknown',
-      key: item.name?.value || item.name?.localizedValue,
-      provider: item.provider,
-      current: item.currentValue || 0,
-      limit: item.limit ?? 0,
-      unit: item.unit || 'Count',
-    })).sort((a, b) => (b.limit ? b.current / b.limit : 0) - (a.limit ? a.current / a.limit : 0));
-  }, force);
+      const info = await request(account, token, `/subscriptions/${subscriptionId}/providers/${ns}`, { apiVersion: api.resources });
+      return { ns, state: info?.registrationState || 'Unknown' };
+    } catch {
+      return { ns, state: 'Unknown' };
+    }
+  }));
+
+  const needRegister = states.filter((item) => item.state === 'NotRegistered' || item.state === 'Unregistered');
+  if (needRegister.length > 0) {
+    await Promise.all(needRegister.map((item) =>
+      request(account, token, `/subscriptions/${subscriptionId}/providers/${item.ns}/register`, {
+        method: 'POST',
+        apiVersion: api.resources,
+      }).catch(() => null)
+    ));
+  }
+
+  let pending = states.filter((item) => item.state !== 'Registered').map((item) => item.ns);
+  if (!pending.length) return { allRegistered: true, pending: [] };
+
+  // Poll up to ~24 seconds for first-time provider registration to complete
+  for (let attempt = 0; attempt < 8 && pending.length > 0; attempt += 1) {
+    await sleep(3000);
+    const nextPending = [];
+    for (const ns of pending) {
+      try {
+        const info = await request(account, token, `/subscriptions/${subscriptionId}/providers/${ns}`, { apiVersion: api.resources });
+        if (info?.registrationState !== 'Registered') nextPending.push(ns);
+      } catch {
+        nextPending.push(ns);
+      }
+    }
+    pending = nextPending;
+  }
+  return { allRegistered: pending.length === 0, pending };
+}
+
+async function fetchProviderUsages(account, token, subscriptionId, location) {
+  let compute = [];
+  let computeErr = null;
+  try {
+    compute = await allPages(account, token, `/subscriptions/${subscriptionId}/providers/Microsoft.Compute/locations/${encodeURIComponent(location)}/usages`, api.compute);
+  } catch (err) {
+    computeErr = err;
+  }
+
+  let network = [];
+  try {
+    network = await allPages(account, token, `/subscriptions/${subscriptionId}/providers/Microsoft.Network/locations/${encodeURIComponent(location)}/usages`, api.network);
+  } catch { /* Network usage support varies by subscription */ }
+
+  return { compute, network, computeErr };
+}
+
+export async function getRegionalQuotas(account, subscriptionId, location, force = false) {
+  const cacheKey = `quotas:${account.id}:${subscriptionId}:${location}`;
+  if (!force) {
+    const cached = cacheGet(cacheKey);
+    if (Array.isArray(cached) && cached.length > 0) return cached;
+  }
+
+  const token = await getToken(account);
+  let { compute, network, computeErr } = await fetchProviderUsages(account, token, subscriptionId, location);
+
+  // Brand-new subscriptions often have Microsoft.Compute / Microsoft.Network in NotRegistered state,
+  // causing /usages to return [] or MissingSubscriptionRegistration. Auto-register and retry!
+  if (!compute.length && !network.length) {
+    const reg = await ensureProvidersRegistered(account, token, subscriptionId, ['Microsoft.Compute', 'Microsoft.Network']);
+    const retried = await fetchProviderUsages(account, token, subscriptionId, location);
+    compute = retried.compute;
+    network = retried.network;
+    computeErr = retried.computeErr;
+
+    if (!compute.length && !network.length && !reg.allRegistered) {
+      throw new Error(`检测到新订阅首次使用，已自动向 Azure 提交 ${reg.pending.join(' / ')} 资源提供程序激活申请（通常需 30~60 秒完成初始化），请稍候再点击「查询配额」`);
+    }
+  }
+
+  // Fallback to Microsoft.Quota API if Compute usages endpoint still returned empty without error
+  if (!compute.length) {
+    try {
+      const quotaItems = await allPages(
+        account,
+        token,
+        `/subscriptions/${subscriptionId}/providers/Microsoft.Compute/locations/${encodeURIComponent(location)}/providers/Microsoft.Quota/quotas`,
+        '2023-02-01'
+      );
+      compute = quotaItems.map((q) => ({
+        name: q.properties?.name || { value: q.name, localizedValue: q.name },
+        currentValue: 0,
+        limit: q.properties?.limit?.value ?? 0,
+        unit: q.properties?.unit || 'Count',
+      }));
+    } catch { /* Ignore fallback error */ }
+  }
+
+  if (!compute.length && !network.length && computeErr) {
+    throw computeErr;
+  }
+
+  const normalized = [
+    ...compute.map((item) => ({ ...item, provider: 'Compute' })),
+    ...network.map((item) => ({ ...item, provider: 'Network' })),
+  ].map((item) => ({
+    name: item.name?.localizedValue || item.name?.value || 'Unknown',
+    key: item.name?.value || item.name?.localizedValue,
+    provider: item.provider,
+    current: item.currentValue || 0,
+    limit: item.limit ?? 0,
+    unit: item.unit || 'Count',
+  })).sort((a, b) => (b.limit ? b.current / b.limit : 0) - (a.limit ? a.current / a.limit : 0));
+
+  // Never cache an empty [] array so subsequent clicks always query live
+  if (normalized.length > 0) {
+    cacheSet(cacheKey, normalized, 30 * 60 * 1000);
+  } else {
+    invalidateCache(cacheKey);
+  }
+  return normalized;
+}
+
+
+const inflightSkuJobs = new Map();
+
+export async function getRegionalVmSkus(account, subscriptionId, location, force = false) {
+  const cacheKey = `vm-skus:v3:${account.id}:${subscriptionId}:${location}`;
+  if (!force) {
+    const hit = cacheGet(cacheKey);
+    if (hit && Array.isArray(hit.skus) && hit.skus.length > 0) return hit;
+    if (inflightSkuJobs.has(cacheKey)) return inflightSkuJobs.get(cacheKey);
+  }
+
+  const job = (async () => {
+    const token = await getToken(account);
+    await ensureProvidersRegistered(account, token, subscriptionId, ['Microsoft.Compute', 'Microsoft.Network']);
+
+    const filter = encodeURIComponent(`location eq '${location}'`);
+    const [rawSkus, rawUsages] = await Promise.all([
+      allPages(account, token, `/subscriptions/${subscriptionId}/providers/Microsoft.Compute/skus?$filter=${filter}`, '2021-07-01'),
+      allPages(account, token, `/subscriptions/${subscriptionId}/providers/Microsoft.Compute/locations/${encodeURIComponent(location)}/usages`, api.compute).catch(() => []),
+    ]);
+
+    const result = evaluateRegionSkus(location, rawSkus, rawUsages);
+    if (result.skus.length > 0) {
+      cacheSet(cacheKey, result, 6 * 60 * 60 * 1000);
+    }
+    return result;
+  })();
+
+  inflightSkuJobs.set(cacheKey, job);
+  try {
+    return await job;
+  } finally {
+    inflightSkuJobs.delete(cacheKey);
+  }
+}
+
+export async function getSubscriptionRegionCapabilities(account, subscriptionId, force = false) {
+  const cacheKey = `region-caps:v3:${account.id}:${subscriptionId}`;
+  if (!force) {
+    const hit = cacheGet(cacheKey);
+    if (Array.isArray(hit) && hit.length > 0) return hit;
+    if (inflightSkuJobs.has(cacheKey)) return inflightSkuJobs.get(cacheKey);
+  }
+
+  const job = (async () => {
+    const token = await getToken(account);
+    await ensureProvidersRegistered(account, token, subscriptionId, ['Microsoft.Compute', 'Microsoft.Network']);
+
+    const subLocs = await allPages(account, token, `/subscriptions/${subscriptionId}/locations`, api.subscriptions).catch(() => []);
+    const enabledSet = new Set(subLocs.map((l) => String(l.name || '').toLowerCase()));
+    let hadTransientError = false;
+
+    // Concurrency = 3 prevents overloading local SOCKS5 proxies with 12+ simultaneous multi-MB SKU streams
+    const rows = await mapWithConcurrency(CANDIDATE_REGIONS, 3, async (reg) => {
+    if (enabledSet.size > 0 && !enabledSet.has(reg.id.toLowerCase())) {
+      return {
+        id: reg.id,
+        label: reg.label,
+        available: false,
+        reason: '订阅未启用该地理区域',
+        reasonRegular: '订阅未启用该地理区域',
+        reasonSpot: '订阅未启用该地理区域',
+        freeRegionalVcpus: 0,
+        freeSpotVcpus: 0,
+        availableRegularCount: 0,
+        availableRegularX64Count: 0,
+        availableSpotCount: 0,
+        availableSpotX64Count: 0,
+      };
+    }
+    try {
+      const evaluated = await getRegionalVmSkus(account, subscriptionId, reg.id, force);
+      return {
+        id: reg.id,
+        label: reg.label,
+        available: evaluated.available,
+        reason: evaluated.reason,
+        reasonRegular: evaluated.reasonRegular,
+        reasonSpot: evaluated.reasonSpot,
+        freeRegionalVcpus: evaluated.freeRegionalVcpus,
+        freeSpotVcpus: evaluated.freeSpotVcpus,
+        totalRegionalLimit: evaluated.totalRegionalLimit,
+        availableRegularCount: evaluated.availableRegularCount,
+        availableRegularX64Count: evaluated.availableRegularX64Count,
+        availableSpotCount: evaluated.availableSpotCount,
+        availableSpotX64Count: evaluated.availableSpotX64Count,
+      };
+    } catch (err) {
+      hadTransientError = true;
+      const msg = isTransientStreamError(err) ? '网络流被中断，点击右上角「重新检测」重试' : (err.message || '检测失败');
+      return {
+        id: reg.id,
+        label: reg.label,
+        available: false,
+        reason: msg,
+        reasonRegular: msg,
+        reasonSpot: msg,
+        freeRegionalVcpus: null,
+        freeSpotVcpus: null,
+        availableRegularCount: 0,
+        availableRegularX64Count: 0,
+        availableSpotCount: 0,
+        availableSpotX64Count: 0,
+      };
+    }
+  });
+
+    rows.sort((a, b) => {
+      if (a.available !== b.available) return a.available ? -1 : 1;
+      return (b.availableRegularCount - a.availableRegularCount) || (b.availableSpotCount - a.availableSpotCount);
+    });
+    if (!hadTransientError && rows.some((r) => r.availableRegularCount > 0 || r.availableSpotCount > 0)) {
+      cacheSet(cacheKey, rows, 6 * 60 * 60 * 1000);
+    }
+    return rows;
+  })();
+
+  inflightSkuJobs.set(cacheKey, job);
+  try {
+    return await job;
+  } finally {
+    inflightSkuJobs.delete(cacheKey);
+  }
 }
 
 export async function getSubscriptionCost(account, subscriptionId, force = false) {
@@ -511,7 +777,7 @@ function extractPowerState(statuses) {
 }
 
 export async function listVms(account, force = false) {
-  return remember(`vms:${account.id}`, 5 * 60 * 1000, async () => {
+  return remember(`vms:${account.id}`, 12 * 60 * 60 * 1000, async () => {
     const token = await getToken(account);
     const subscriptions = await listSubscriptions(account, force);
 
@@ -1058,6 +1324,7 @@ export async function createVm(account, input) {
   const rg = encodeURIComponent(input.resourceGroup);
   const name = encodeURIComponent(input.name);
   const location = input.location;
+  await ensureProvidersRegistered(account, token, sub, ['Microsoft.Compute', 'Microsoft.Network']);
   const base = `/subscriptions/${sub}/resourceGroups/${rg}`;
   await request(account, token, base, { method: 'PUT', apiVersion: api.resources, body: { location } });
 
@@ -1116,6 +1383,7 @@ export async function createVm(account, input) {
       apiVersion: api.network,
       body: {
         location,
+        ...(input.allowedZone ? { zones: [String(input.allowedZone)] } : {}),
         sku: { name: 'Standard' },
         properties: { publicIPAllocationMethod: 'Static' },
       },
@@ -1162,17 +1430,18 @@ export async function createVm(account, input) {
   await pollLongRunningOperation(account, token, nicRes, 25, 2000);
   const nic = await request(account, token, `${netBase}/networkInterfaces/${encodeURIComponent(nicName)}`, { apiVersion: api.network });
 
+  const supportsV2 = !input.hyperVGenerations || String(input.hyperVGenerations).includes('V2');
   const imageMap = {
     ubuntu: {
       publisher: 'Canonical',
       offer: 'ubuntu-24_04-lts',
-      sku: isArm64 ? 'server-arm64' : 'server',
+      sku: isArm64 ? 'server-arm64' : (supportsV2 ? 'server' : 'server-gen1'),
       version: 'latest',
     },
     debian: {
       publisher: 'Debian',
       offer: 'debian-12',
-      sku: isArm64 ? '12-arm64' : '12',
+      sku: isArm64 ? '12-arm64' : (supportsV2 ? '12-gen2' : '12'),
       version: 'latest',
     },
     windows: {
@@ -1209,6 +1478,7 @@ export async function createVm(account, input) {
     apiVersion: api.compute,
     body: {
       location,
+      ...(input.allowedZone ? { zones: [String(input.allowedZone)] } : {}),
       properties: {
         hardwareProfile: { vmSize: input.size },
         ...(input.spot ? {
