@@ -1,7 +1,7 @@
 {
   "name": "azure-fleet-panel",
   "private": true,
-  "version": "4.2.0",
+  "version": "4.2.1",
   "description": "Azure Fleet — Azure 与 DigitalOcean 双云多账号开机面板（SQLite 本地加密存储、智能库存预检、一键换 IP、跨云通用 SSH 密钥簿）",
   "keywords": [
     "azure开机面板",

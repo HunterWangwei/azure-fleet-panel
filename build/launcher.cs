@@ -521,6 +521,8 @@ namespace AzureFleet
                     }
 
                     Directory.CreateDirectory(AppDir);
+                    string oldDist = Path.Combine(AppDir, "dist");
+                    try { if (Directory.Exists(oldDist)) Directory.Delete(oldDist, true); } catch { }
                     ExtractEntries(payload);
 
                     try { File.WriteAllText(markerPath, expectedHash); }

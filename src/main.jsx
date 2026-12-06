@@ -1823,6 +1823,122 @@ function App() {
       .includes(search.toLowerCase());
   }), [vms, search, providerFilter, statusFilter, regionFilter, accountFilter]);
 
+  const vmCountsByAccount = useMemo(() => {
+    const map = {};
+    vms.forEach((vm) => {
+      if (!map[vm.accountId]) map[vm.accountId] = { total: 0, running: 0 };
+      map[vm.accountId].total += 1;
+      if (vm.powerState === 'running') map[vm.accountId].running += 1;
+    });
+    return map;
+  }, [vms]);
+
+  const enrichedAccounts = useMemo(() => accounts.map((acc, index) => {
+    const ov = accountOverviews[acc.id];
+    const isDoAcc = acc.provider === 'digitalocean';
+    const vmStat = vmCountsByAccount[acc.id] || { total: 0, running: 0 };
+    const subs = ov?.subscriptions || [];
+    const st = ov?.status || 'checking';
+    const healthBucket = st === 'connected'
+      ? 'healthy'
+      : (st === 'disabled' || st === 'error' || st === 'locked')
+        ? 'dead'
+        : st === 'warning'
+          ? 'warn'
+          : 'checking';
+
+    const quotaTags = subs.map((s) => String(s.quotaId || '').toLowerCase()).join(' ');
+    const costObj = accountCosts[acc.id];
+    const numericCost = isDoAcc
+      ? (ov?.monthToDateUsage != null ? Number(ov.monthToDateUsage) : -1)
+      : (costObj && !costObj.loading && !costObj.error ? Number(costObj.actual || 0) : -1);
+
+    return {
+      account: acc,
+      overview: ov,
+      isDoAcc,
+      vmStat,
+      subs,
+      healthBucket,
+      quotaTags,
+      numericCost,
+      index,
+    };
+  }), [accounts, accountOverviews, vmCountsByAccount, accountCosts]);
+
+  const accountHealthCounts = useMemo(() => {
+    const c = { healthy: 0, dead: 0, warn: 0 };
+    enrichedAccounts.forEach((item) => {
+      if (item.healthBucket === 'healthy') c.healthy += 1;
+      else if (item.healthBucket === 'dead') c.dead += 1;
+      else if (item.healthBucket === 'warn') c.warn += 1;
+    });
+    return c;
+  }, [enrichedAccounts]);
+
+  const filteredAccounts = useMemo(() => {
+    const q = accountSearch.trim().toLowerCase();
+    const list = enrichedAccounts.filter((item) => {
+      const { account: acc, overview: ov, isDoAcc, subs, healthBucket, quotaTags } = item;
+      const prov = isDoAcc ? 'digitalocean' : 'azure';
+      if (accountProviderFilter !== 'all' && prov !== accountProviderFilter) return false;
+      if (accountHealthFilter !== 'all' && healthBucket !== accountHealthFilter) return false;
+      if (accountProxyFilter === 'custom' && !acc.proxy) return false;
+      if (accountProxyFilter === 'global' && acc.proxy) return false;
+      if (accountQuotaFilter !== 'all') {
+        if (accountQuotaFilter === 'do' && !isDoAcc) return false;
+        if (accountQuotaFilter === 'students' && !quotaTags.includes('student')) return false;
+        if (accountQuotaFilter === 'freetrial' && !quotaTags.includes('freetrial')) return false;
+        if (accountQuotaFilter === 'payg' && !quotaTags.includes('payasyougo') && !quotaTags.includes('msdn')) return false;
+      }
+      if (!q) return true;
+      const subText = subs.map((s) => `${s.name} ${s.id} ${s.quotaId || ''} ${s.state || ''}`).join(' ');
+      const haystack = [
+        acc.name,
+        acc.email,
+        ov?.email,
+        ov?.displayName,
+        ov?.accountStatus,
+        ov?.error,
+        acc.appId,
+        acc.tenant,
+        acc.proxy || '全局默认',
+        prov,
+        subText,
+      ].join(' ').toLowerCase();
+      return haystack.includes(q);
+    });
+
+    const sorted = [...list];
+    const healthRank = { dead: 0, warn: 1, checking: 2, healthy: 3 };
+    if (accountSort === 'health') {
+      sorted.sort((a, b) => (healthRank[a.healthBucket] ?? 9) - (healthRank[b.healthBucket] ?? 9) || a.index - b.index);
+    } else if (accountSort === 'vms') {
+      sorted.sort((a, b) => b.vmStat.total - a.vmStat.total || b.vmStat.running - a.vmStat.running || a.index - b.index);
+    } else if (accountSort === 'cost') {
+      sorted.sort((a, b) => b.numericCost - a.numericCost || a.index - b.index);
+    } else if (accountSort === 'name') {
+      sorted.sort((a, b) => String(a.account.name || a.account.email || '').localeCompare(String(b.account.name || b.account.email || ''), 'zh-CN'));
+    }
+    return sorted;
+  }, [enrichedAccounts, accountSearch, accountProviderFilter, accountHealthFilter, accountQuotaFilter, accountProxyFilter, accountSort]);
+
+  const selectedAccountObjects = useMemo(
+    () => accounts.filter((a) => selectedAccounts.has(a.id)),
+    [accounts, selectedAccounts]
+  );
+
+  const toggleSelectAllAccounts = () => {
+    const visibleIds = filteredAccounts.map((item) => item.account.id);
+    const allChecked = visibleIds.length > 0 && visibleIds.every((id) => selectedAccounts.has(id));
+    setSelectedAccounts((prev) => {
+      const next = new Set(prev);
+      if (allChecked) visibleIds.forEach((id) => next.delete(id));
+      else visibleIds.forEach((id) => next.add(id));
+      return next;
+    });
+  };
+
   const selectedVms = vms.filter((vm) => selected.has(vm.id));
   const toggleAll = () => setSelected(selected.size === filtered.length && filtered.length > 0 ? new Set() : new Set(filtered.map((vm) => vm.id)));
 
@@ -1993,121 +2109,6 @@ function App() {
   const azureAccountCount = accounts.filter((a) => (a.provider || 'azure') !== 'digitalocean').length;
   const doAccountCount = accounts.filter((a) => a.provider === 'digitalocean').length;
 
-  const vmCountsByAccount = useMemo(() => {
-    const map = {};
-    vms.forEach((vm) => {
-      if (!map[vm.accountId]) map[vm.accountId] = { total: 0, running: 0 };
-      map[vm.accountId].total += 1;
-      if (vm.powerState === 'running') map[vm.accountId].running += 1;
-    });
-    return map;
-  }, [vms]);
-
-  const enrichedAccounts = useMemo(() => accounts.map((acc, index) => {
-    const ov = accountOverviews[acc.id];
-    const isDoAcc = acc.provider === 'digitalocean';
-    const vmStat = vmCountsByAccount[acc.id] || { total: 0, running: 0 };
-    const subs = ov?.subscriptions || [];
-    const st = ov?.status || 'checking';
-    const healthBucket = st === 'connected'
-      ? 'healthy'
-      : (st === 'disabled' || st === 'error' || st === 'locked')
-        ? 'dead'
-        : st === 'warning'
-          ? 'warn'
-          : 'checking';
-
-    const quotaTags = subs.map((s) => String(s.quotaId || '').toLowerCase()).join(' ');
-    const costObj = accountCosts[acc.id];
-    const numericCost = isDoAcc
-      ? (ov?.monthToDateUsage != null ? Number(ov.monthToDateUsage) : -1)
-      : (costObj && !costObj.loading && !costObj.error ? Number(costObj.actual || 0) : -1);
-
-    return {
-      account: acc,
-      overview: ov,
-      isDoAcc,
-      vmStat,
-      subs,
-      healthBucket,
-      quotaTags,
-      numericCost,
-      index,
-    };
-  }), [accounts, accountOverviews, vmCountsByAccount, accountCosts]);
-
-  const accountHealthCounts = useMemo(() => {
-    const c = { healthy: 0, dead: 0, warn: 0 };
-    enrichedAccounts.forEach((item) => {
-      if (item.healthBucket === 'healthy') c.healthy += 1;
-      else if (item.healthBucket === 'dead') c.dead += 1;
-      else if (item.healthBucket === 'warn') c.warn += 1;
-    });
-    return c;
-  }, [enrichedAccounts]);
-
-  const filteredAccounts = useMemo(() => {
-    const q = accountSearch.trim().toLowerCase();
-    const list = enrichedAccounts.filter((item) => {
-      const { account: acc, overview: ov, isDoAcc, subs, healthBucket, quotaTags } = item;
-      const prov = isDoAcc ? 'digitalocean' : 'azure';
-      if (accountProviderFilter !== 'all' && prov !== accountProviderFilter) return false;
-      if (accountHealthFilter !== 'all' && healthBucket !== accountHealthFilter) return false;
-      if (accountProxyFilter === 'custom' && !acc.proxy) return false;
-      if (accountProxyFilter === 'global' && acc.proxy) return false;
-      if (accountQuotaFilter !== 'all') {
-        if (accountQuotaFilter === 'do' && !isDoAcc) return false;
-        if (accountQuotaFilter === 'students' && !quotaTags.includes('student')) return false;
-        if (accountQuotaFilter === 'freetrial' && !quotaTags.includes('freetrial')) return false;
-        if (accountQuotaFilter === 'payg' && !quotaTags.includes('payasyougo') && !quotaTags.includes('msdn')) return false;
-      }
-      if (!q) return true;
-      const subText = subs.map((s) => `${s.name} ${s.id} ${s.quotaId || ''} ${s.state || ''}`).join(' ');
-      const haystack = [
-        acc.name,
-        acc.email,
-        ov?.email,
-        ov?.displayName,
-        ov?.accountStatus,
-        ov?.error,
-        acc.appId,
-        acc.tenant,
-        acc.proxy || '全局默认',
-        prov,
-        subText,
-      ].join(' ').toLowerCase();
-      return haystack.includes(q);
-    });
-
-    const sorted = [...list];
-    const healthRank = { dead: 0, warn: 1, checking: 2, healthy: 3 };
-    if (accountSort === 'health') {
-      sorted.sort((a, b) => (healthRank[a.healthBucket] ?? 9) - (healthRank[b.healthBucket] ?? 9) || a.index - b.index);
-    } else if (accountSort === 'vms') {
-      sorted.sort((a, b) => b.vmStat.total - a.vmStat.total || b.vmStat.running - a.vmStat.running || a.index - b.index);
-    } else if (accountSort === 'cost') {
-      sorted.sort((a, b) => b.numericCost - a.numericCost || a.index - b.index);
-    } else if (accountSort === 'name') {
-      sorted.sort((a, b) => String(a.account.name || a.account.email || '').localeCompare(String(b.account.name || b.account.email || ''), 'zh-CN'));
-    }
-    return sorted;
-  }, [enrichedAccounts, accountSearch, accountProviderFilter, accountHealthFilter, accountQuotaFilter, accountProxyFilter, accountSort]);
-
-  const selectedAccountObjects = useMemo(
-    () => accounts.filter((a) => selectedAccounts.has(a.id)),
-    [accounts, selectedAccounts]
-  );
-
-  const toggleSelectAllAccounts = () => {
-    const visibleIds = filteredAccounts.map((item) => item.account.id);
-    const allChecked = visibleIds.length > 0 && visibleIds.every((id) => selectedAccounts.has(id));
-    setSelectedAccounts((prev) => {
-      const next = new Set(prev);
-      if (allChecked) visibleIds.forEach((id) => next.delete(id));
-      else visibleIds.forEach((id) => next.add(id));
-      return next;
-    });
-  };
 
   const pageMeta = {
     overview: ['核心工作台 / 全局概览', '全局资源与运行概览'],
@@ -3756,4 +3757,47 @@ function App() {
   );
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+class RootErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="lock-screen">
+          <div className="surface-card lock-card stack-md">
+            <div style={{ fontWeight: 700, fontSize: 16, color: 'var(--danger-text)' }}>界面渲染出现异常</div>
+            <pre className="mono" style={{ margin: 0, padding: 10, borderRadius: 8, background: 'var(--bg-subtle)', fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+              {String(this.state.error?.message || this.state.error)}
+            </pre>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                try {
+                  localStorage.removeItem('azure-fleet-vms-snap');
+                  localStorage.removeItem('azure-fleet-accounts-snap');
+                  localStorage.removeItem('azure-fleet-overviews-snap');
+                } catch {}
+                window.location.reload();
+              }}
+            >
+              清理前端缓存快照并重新加载
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+createRoot(document.getElementById('root')).render(
+  <RootErrorBoundary>
+    <App />
+  </RootErrorBoundary>
+);
