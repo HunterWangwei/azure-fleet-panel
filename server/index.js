@@ -22,6 +22,7 @@ import {
   getVmDetails,
   getVmMetrics,
   invalidateTokens,
+  enrichSubscriptionsWithAiTier,
   listAllAccountSubscriptions,
   listSubscriptions,
   listVms,
@@ -308,10 +309,11 @@ app.get('/api/accounts/:id/overview', async (req, res, next) => {
       });
     }
 
-    const [identity, subscriptions] = await Promise.all([
+    const [identity, rawSubscriptions] = await Promise.all([
       resolveAccountIdentity(account, force),
       listAllAccountSubscriptions(account, force),
     ]);
+    const { subscriptions, aiTier } = await enrichSubscriptionsWithAiTier(account, rawSubscriptions, force);
     if (!account.email && identity.email) {
       const accounts = loadAccounts();
       const saved = accounts.find((item) => item.id === account.id);
@@ -352,6 +354,7 @@ app.get('/api/accounts/:id/overview', async (req, res, next) => {
       accountStatus,
       subscriptionCount: subscriptions.length,
       enabledSubscriptionCount: enabledCount + warnedCount,
+      aiTier,
       subscriptions,
     });
   } catch (error) { next(error); }

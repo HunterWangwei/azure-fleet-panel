@@ -439,6 +439,149 @@ export async function listSubscriptions(account, force = false) {
   return all.filter((item) => item.state === 'Enabled' || item.state === 'Warned');
 }
 
+
+export function parseCognitiveQuotaTier(props = {}) {
+  const raw = String(props?.currentTierName || '').trim();
+  if (!raw) return null;
+  const upgradePolicy = props?.tierUpgradePolicy || null;
+  const elig = props?.tierUpgradeEligibilityInfo || {};
+  const nextTierName = elig?.nextTierName || props?.nextTierName || null;
+  const upgradeStatus = elig?.upgradeAvailabilityStatus || props?.upgradeAvailabilityStatus || null;
+
+  if (/free|tier[\s_-]*0\b/i.test(raw)) {
+    return {
+      tier: 0,
+      label: 'Tier 0',
+      rawName: raw,
+      upgradePolicy,
+      nextTierName,
+      upgradeStatus,
+      source: 'quotaTiers',
+    };
+  }
+  const m = raw.match(/tier[\s_-]*(\d+)/i);
+  if (m) {
+    const num = Number(m[1]);
+    return {
+      tier: num,
+      label: `Tier ${num}`,
+      rawName: raw,
+      upgradePolicy,
+      nextTierName,
+      upgradeStatus,
+      source: 'quotaTiers',
+    };
+  }
+  return {
+    tier: 1,
+    label: raw,
+    rawName: raw,
+    upgradePolicy,
+    nextTierName,
+    upgradeStatus,
+    source: 'quotaTiers',
+  };
+}
+
+export async function getSubscriptionAiTier(account, subscription, force = false) {
+  const subId = subscription?.id || subscription?.subscriptionId;
+  const state = subscription?.state;
+  if (!subId || (state && state !== 'Enabled' && state !== 'Warned')) {
+    return null;
+  }
+
+  const cacheKey = `ai-tier:${subId}`;
+  if (!force) {
+    const cached = cacheGet(cacheKey);
+    if (cached !== undefined) return cached;
+  }
+
+  const token = await getToken(account);
+
+  // 1) Primary official Microsoft Foundry / Cognitive Services Quota Tiers API
+  for (const ver of ['2026-01-15-preview', '2025-10-01-preview']) {
+    try {
+      const res = await http(account, {
+        url: `${management}/subscriptions/${subId}/providers/Microsoft.CognitiveServices/quotaTiers?api-version=${ver}`,
+        method: 'GET',
+        timeout: 18000,
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (res.status === 200) {
+        const item = Array.isArray(res.data?.value) ? res.data.value[0] : res.data;
+        const parsed = parseCognitiveQuotaTier(item?.properties);
+        if (parsed) {
+          cacheSet(cacheKey, parsed, 6 * 60 * 60 * 1000);
+          return parsed;
+        }
+      }
+      if (res.status !== 400) break; // Only try older api-version on 400 InvalidApiVersion
+    } catch {
+      break;
+    }
+  }
+
+  // 2) Trigger background Microsoft.CognitiveServices provider registration if uninitialized, then inspect OpenAI TPM usages
+  http(account, {
+    url: `${management}/subscriptions/${subId}/providers/Microsoft.CognitiveServices/register?api-version=${api.resources}`,
+    method: 'POST',
+    timeout: 10000,
+    headers: { authorization: `Bearer ${token}` },
+  }).catch(() => {});
+
+  try {
+    const usageRes = await http(account, {
+      url: `${management}/subscriptions/${subId}/providers/Microsoft.CognitiveServices/locations/eastus/usages?api-version=2024-10-01`,
+      method: 'GET',
+      timeout: 15000,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (usageRes.status === 200 && Array.isArray(usageRes.data?.value) && usageRes.data.value.length > 0) {
+      const openaiItems = usageRes.data.value.filter((u) => /openai\./i.test(u?.name?.value || ''));
+      const modelRouter = openaiItems.find((u) => /modelrouter/i.test(u?.name?.value || ''));
+      const gpt4o = openaiItems.find((u) => /gpt-4o(?!-mini)/i.test(u?.name?.value || ''));
+      const maxUnits = openaiItems.reduce((mx, u) => Math.max(mx, Number(u?.limit || 0)), 0);
+
+      if (Number(modelRouter?.limit || 0) >= 1000 || Number(gpt4o?.limit || 0) >= 300 || maxUnits >= 1000) {
+        const tier1 = { tier: 1, label: 'Tier 1', rawName: 'Tier 1 (TPM Quota)', source: 'usages' };
+        cacheSet(cacheKey, tier1, 6 * 60 * 60 * 1000);
+        return tier1;
+      }
+      if (openaiItems.length > 0) {
+        const tier0 = { tier: 0, label: 'Tier 0', rawName: 'Free Tier (Starter Quota)', source: 'usages' };
+        cacheSet(cacheKey, tier0, 6 * 60 * 60 * 1000);
+        return tier0;
+      }
+    }
+  } catch {
+    // Fall through to offer-based baseline
+  }
+
+  // 3) Offer (quotaId) baseline while CognitiveServices RP finishes first-time registration
+  const quotaId = String(subscription?.quotaId || '');
+  const fallback = /enterpriseagreement/i.test(quotaId)
+    ? { tier: 1, label: 'Tier 1', rawName: 'Enterprise Offer', source: 'offer' }
+    : { tier: 0, label: 'Tier 0', rawName: 'Free Tier (默认初始层)', source: 'offer' };
+  cacheSet(cacheKey, fallback, 5 * 60 * 1000);
+  return fallback;
+}
+
+export async function enrichSubscriptionsWithAiTier(account, subscriptions, force = false) {
+  if (!Array.isArray(subscriptions) || !subscriptions.length) {
+    return { subscriptions: [], aiTier: null };
+  }
+  const enriched = await mapWithConcurrency(subscriptions, 3, async (sub) => {
+    const aiTier = await getSubscriptionAiTier(account, sub, force).catch(() => null);
+    return { ...sub, aiTier };
+  });
+  const validTiers = enriched.map((s) => s.aiTier).filter(Boolean);
+  validTiers.sort((a, b) => (b.tier ?? -1) - (a.tier ?? -1));
+  return {
+    subscriptions: enriched,
+    aiTier: validTiers[0] || null,
+  };
+}
+
 export async function getSubscriptionOverview(account, subscriptionId, force = false) {
   return remember(`subscription-overview:${account.id}:${subscriptionId}`, 6 * 60 * 60 * 1000, async () => {
     const token = await getToken(account);
@@ -455,8 +598,14 @@ export async function getSubscriptionOverview(account, subscriptionId, force = f
       result[type] = (result[type] || 0) + 1;
       return result;
     }, {});
+    const aiTier = await getSubscriptionAiTier(account, {
+      id: subscription.subscriptionId,
+      state: subscription.state,
+      quotaId: subscription.subscriptionPolicies?.quotaId || null,
+    }, force).catch(() => null);
     return {
       id: subscription.subscriptionId,
+      aiTier,
       name: subscription.displayName,
       tenantId: subscription.tenantId,
       state: subscription.state,

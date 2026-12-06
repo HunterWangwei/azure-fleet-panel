@@ -1,5 +1,11 @@
 # Changelog
 
+## v4.2.2
+
+- **新增 Azure AI 配额等级（`Tier 0` / `Tier 1`+）自动识别与标签展示**：
+  - 对接微软官方 `Microsoft.CognitiveServices/quotaTiers` 接口读取订阅 `currentTierName`（对于尚未激活认知服务的新订阅，支持自动注册资源提供程序并结合 OpenAI TPM 配额与订阅类型双重回退判定）。
+  - 在「账号与订阅」的列表视图与卡片视图中，于 Azure 账号邮箱/名称右侧直观显示 `Tier 0` 或 `Tier 1` 等级小标签（悬停可查看原始层级、判定来源与升级策略），并支持按 `Tier 1 及以上` / `Tier 0` 直接筛选过滤。
+
 ## v4.2.1
 
 - **修复 `v4.2.0` 启动后打开网页白屏的问题**：

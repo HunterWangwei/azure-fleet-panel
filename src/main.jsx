@@ -88,6 +88,31 @@ function ProviderBadge({ provider, showLabel = false, size = 15 }) {
   );
 }
 
+function AiTierBadge({ aiTier }) {
+  if (!aiTier || !aiTier.label) return null;
+  const isHigh = Number(aiTier.tier) >= 1;
+  const sourceLabel = aiTier.source === 'quotaTiers'
+    ? '官方 QuotaTiers 接口'
+    : aiTier.source === 'usages'
+      ? 'OpenAI TPM 配额推算'
+      : '订阅类型默认初始层';
+  const extra = [
+    aiTier.rawName ? `原始层级: ${aiTier.rawName}` : '',
+    `来源: ${sourceLabel}`,
+    aiTier.upgradeStatus === 'Available' && aiTier.nextTierName ? `可升级至 ${aiTier.nextTierName}` : '',
+    aiTier.upgradePolicy ? `升级策略: ${aiTier.upgradePolicy}` : '',
+  ].filter(Boolean).join(' · ');
+
+  return (
+    <span
+      className={`ai-tier-badge mono ${isHigh ? 'tier-high' : 'tier-0'}`}
+      title={`Azure AI 等级: ${aiTier.label}${extra ? ` (${extra})` : ''}`}
+    >
+      {aiTier.label}
+    </span>
+  );
+}
+
 const cloudInitPresets = {
   bbr: '#!/bin/bash\nsysctl -w net.core.default_qdisc=fq\nsysctl -w net.ipv4.tcp_congestion_control=bbr\necho "net.core.default_qdisc=fq" >> /etc/sysctl.conf\necho "net.ipv4.tcp_congestion_control=bbr" >> /etc/sysctl.conf\n',
   docker: '#!/bin/bash\nexport DEBIAN_FRONTEND=noninteractive\ncurl -fsSL https://get.docker.com | sh\nsystemctl enable --now docker\n',
@@ -1382,6 +1407,7 @@ function SubscriptionPage({ context, onBack }) {
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <h2 style={{ margin: 0, fontSize: 19 }}>{detail.name}</h2>
+                  {detail.aiTier && <AiTierBadge aiTier={detail.aiTier} />}
                   <span className={`badge ${detail.state === 'Enabled' || detail.state === 'active' ? 'badge-running' : (detail.state === 'Warned' || detail.state === 'warning' ? 'badge-warn' : 'badge-danger')}`}><span className="badge-dot" />{detail.state === 'Disabled' ? '已禁用 (Disabled)' : detail.state}</span>
                 </div>
                 <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>{context.account.email || context.account.name} · {detail.id}</div>
@@ -1887,6 +1913,8 @@ function App() {
       if (accountProxyFilter === 'global' && acc.proxy) return false;
       if (accountQuotaFilter !== 'all') {
         if (accountQuotaFilter === 'do' && !isDoAcc) return false;
+        if (accountQuotaFilter === 'tier1' && (isDoAcc || !(Number(ov?.aiTier?.tier) >= 1))) return false;
+        if (accountQuotaFilter === 'tier0' && (isDoAcc || ov?.aiTier?.tier !== 0)) return false;
         if (accountQuotaFilter === 'students' && !quotaTags.includes('student')) return false;
         if (accountQuotaFilter === 'freetrial' && !quotaTags.includes('freetrial')) return false;
         if (accountQuotaFilter === 'payg' && !quotaTags.includes('payasyougo') && !quotaTags.includes('msdn')) return false;
@@ -1899,6 +1927,8 @@ function App() {
         ov?.email,
         ov?.displayName,
         ov?.accountStatus,
+        ov?.aiTier?.label,
+        ov?.aiTier?.rawName,
         ov?.error,
         acc.appId,
         acc.tenant,
@@ -2842,7 +2872,9 @@ function App() {
                     />
                   </div>
                   <select className="select-control" value={accountQuotaFilter} onChange={(e) => setAccountQuotaFilter(e.target.value)}>
-                    <option value="all">全部订阅 / 额度类型</option>
+                    <option value="all">全部订阅 / AI 等级</option>
+                    <option value="tier1">Azure AI · Tier 1 及以上</option>
+                    <option value="tier0">Azure AI · Tier 0 (免费层)</option>
                     <option value="students">Azure 学生订阅 (Students)</option>
                     <option value="freetrial">Azure 免费试用 (FreeTrial)</option>
                     <option value="payg">Azure 即用即付 (PayAsYouGo)</option>
@@ -2972,8 +3004,11 @@ function App() {
                               <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
                                 <ProviderBadge provider={account.provider} />
                                 <div style={{ minWidth: 0 }}>
-                                  <div style={{ fontWeight: 600, fontSize: 13.5, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 230 }} title={primaryTitle}>
-                                    {primaryTitle}
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                    <span style={{ fontWeight: 600, fontSize: 13.5, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 210 }} title={primaryTitle}>
+                                      {primaryTitle}
+                                    </span>
+                                    {!isDoAcc && <AiTierBadge aiTier={overview?.aiTier} />}
                                   </div>
                                   <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
                                     {secondaryEmail && <span>{secondaryEmail} ·</span>}
@@ -3155,9 +3190,12 @@ function App() {
                               </button>
                               <ProviderBadge provider={account.provider} />
                               <div style={{ minWidth: 0 }}>
-                                <h3 style={{ margin: 0, fontSize: 14.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {account.name || overview?.email || account.email}
-                                </h3>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                  <h3 style={{ margin: 0, fontSize: 14.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={account.name || overview?.email || account.email}>
+                                    {account.name || overview?.email || account.email}
+                                  </h3>
+                                  {!isDoAcc && <AiTierBadge aiTier={overview?.aiTier} />}
+                                </div>
                                 <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                                   {isDoAcc ? `UUID ${account.appId.slice(0, 8)}…` : `AppID ${account.appId.slice(0, 8)}…`}
                                 </div>

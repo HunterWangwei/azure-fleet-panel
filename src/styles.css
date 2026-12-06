@@ -773,3 +773,33 @@ html.dark .provider-chip.provider-do {
 .search-box-wrap .input-control {
   padding-left: 34px;
 }
+
+/* Azure AI Foundry Quota Tier Small Tag */
+.ai-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+.ai-tier-badge.tier-0 {
+  background: var(--bg-muted);
+  color: var(--text-muted);
+  border-color: var(--border-base);
+}
+.ai-tier-badge.tier-high {
+  background: rgba(99, 102, 241, 0.11);
+  color: #4f46e5;
+  border-color: rgba(99, 102, 241, 0.28);
+}
+html.dark .ai-tier-badge.tier-high {
+  background: rgba(129, 140, 248, 0.18);
+  color: #a5b4fc;
+  border-color: rgba(129, 140, 248, 0.35);
+}
