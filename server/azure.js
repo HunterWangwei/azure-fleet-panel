@@ -419,13 +419,13 @@ export async function listAllSubscriptionsRaw(account) {
   return allPages(account, token, '/subscriptions', api.subscriptions);
 }
 
-export async function listSubscriptions(account, force = false) {
-  return remember(`subscriptions:${account.id || account.appId}`, 24 * 60 * 60 * 1000, async () => {
+export async function listAllAccountSubscriptions(account, force = false) {
+  return remember(`subscriptions:all:${account.id || account.appId}`, 24 * 60 * 60 * 1000, async () => {
     const rows = await listAllSubscriptionsRaw(account);
-    return rows.filter((item) => item.state === 'Enabled').map((item) => ({
+    return rows.map((item) => ({
       id: item.subscriptionId,
       name: item.displayName,
-      state: item.state,
+      state: item.state || 'Unknown',
       tenantId: item.tenantId,
       authorizationSource: item.authorizationSource,
       quotaId: item.subscriptionPolicies?.quotaId || null,
@@ -434,14 +434,22 @@ export async function listSubscriptions(account, force = false) {
   }, force);
 }
 
+export async function listSubscriptions(account, force = false) {
+  const all = await listAllAccountSubscriptions(account, force);
+  return all.filter((item) => item.state === 'Enabled' || item.state === 'Warned');
+}
+
 export async function getSubscriptionOverview(account, subscriptionId, force = false) {
   return remember(`subscription-overview:${account.id}:${subscriptionId}`, 6 * 60 * 60 * 1000, async () => {
     const token = await getToken(account);
-    const [subscription, resourceGroups, resources] = await Promise.all([
-      request(account, token, `/subscriptions/${subscriptionId}`, { apiVersion: api.subscriptions }),
-      allPages(account, token, `/subscriptions/${subscriptionId}/resourcegroups`, api.resources),
-      allPages(account, token, `/subscriptions/${subscriptionId}/resources`, api.resources),
-    ]);
+    const subscription = await request(account, token, `/subscriptions/${subscriptionId}`, { apiVersion: api.subscriptions });
+    const canQueryResources = subscription?.state === 'Enabled' || subscription?.state === 'Warned';
+    const [resourceGroups, resources] = canQueryResources
+      ? await Promise.all([
+          allPages(account, token, `/subscriptions/${subscriptionId}/resourcegroups`, api.resources).catch(() => []),
+          allPages(account, token, `/subscriptions/${subscriptionId}/resources`, api.resources).catch(() => []),
+        ])
+      : [[], []];
     const counts = resources.reduce((result, resource) => {
       const type = resource.type || 'Other';
       result[type] = (result[type] || 0) + 1;

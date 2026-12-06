@@ -579,7 +579,13 @@ function CreateVm({ accounts, sshKeys, onOpenGenerateKey, onClose, onDone }) {
     api(`/api/accounts/${form.accountId}/subscriptions`)
       .then((rows) => {
         setSubscriptions(rows);
-        setForm((old) => ({ ...old, subscriptionId: rows[0]?.id || '' }));
+        const usable = rows.filter((s) => !s.state || s.state === 'Enabled' || s.state === 'Warned');
+        setForm((old) => ({ ...old, subscriptionId: usable[0]?.id || '' }));
+        if (!isDo && rows.length > 0 && usable.length === 0) {
+          setError(`当前账号下的订阅（${rows.map((s) => `${s.name} [${s.state}]`).join('、')}）均处于已禁用状态，无法开机，请切换其他可用账号`);
+        } else if (!isDo && rows.length === 0) {
+          setError('当前服务主体名下没有任何可见的 Azure 订阅（未授予订阅 Contributor 权限或账号无订阅）');
+        }
       })
       .catch((err) => setError(err.message));
   }, [form.accountId]);
@@ -827,7 +833,14 @@ function CreateVm({ accounts, sshKeys, onOpenGenerateKey, onClose, onDone }) {
             <label className="field-label">{isDo ? '账户配额状态' : '目标订阅'}</label>
             <select className="select-control" required value={form.subscriptionId} onChange={update('subscriptionId')} disabled={isDo}>
               {!isDo && <option value="">选择订阅</option>}
-              {subscriptions.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {subscriptions.map((s) => {
+                const disabledSub = !isDo && s.state && s.state !== 'Enabled' && s.state !== 'Warned';
+                return (
+                  <option key={s.id} value={s.id} disabled={disabledSub}>
+                    {disabledSub ? `[已禁用 · ${s.state}] ${s.name}` : s.name}
+                  </option>
+                );
+              })}
               {isDo && !subscriptions.length && <option value="do-default">正在读取 DigitalOcean 配额…</option>}
             </select>
           </div>
@@ -1317,7 +1330,7 @@ function SubscriptionPage({ context, onBack }) {
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <h2 style={{ margin: 0, fontSize: 19 }}>{detail.name}</h2>
-                  <span className="badge badge-running"><span className="badge-dot" />{detail.state}</span>
+                  <span className={`badge ${detail.state === 'Enabled' || detail.state === 'active' ? 'badge-running' : (detail.state === 'Warned' || detail.state === 'warning' ? 'badge-warn' : 'badge-danger')}`}><span className="badge-dot" />{detail.state === 'Disabled' ? '已禁用 (Disabled)' : detail.state}</span>
                 </div>
                 <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>{context.account.email || context.account.name} · {detail.id}</div>
               </div>
@@ -2515,6 +2528,7 @@ function App() {
                   const isDoAcc = account.provider === 'digitalocean';
                   const accountVms = vms.filter((v) => v.accountId === account.id);
                   const connected = overview?.status === 'connected';
+                  const isDangerAcc = overview?.status === 'disabled' || overview?.status === 'error' || overview?.status === 'locked';
                   const accountCost = accountCosts[account.id];
                   return (
                     <article className="surface-card" key={account.id} style={{ padding: 20, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 16 }}>
@@ -2529,8 +2543,8 @@ function App() {
                               {overview?.displayName || account.name} · {isDoAcc ? `UUID ${account.appId.slice(0, 8)}…` : `AppID ${account.appId.slice(0, 8)}…`}
                             </div>
                           </div>
-                          <span className={`badge ${connected ? 'badge-running' : 'badge-warn'}`}>
-                            <span className="badge-dot" />{overview ? (connected ? '状态正常' : (overview.accountStatus || '状态异常')) : '检查中'}
+                          <span className={`badge ${!overview ? 'badge-stopped' : (connected ? 'badge-running' : (isDangerAcc ? 'badge-danger' : 'badge-warn'))}`}>
+                            <span className="badge-dot" />{overview ? (overview.accountStatus || (connected ? '状态正常' : '状态异常')) : '检查中'}
                           </span>
                         </div>
 
@@ -2561,27 +2575,50 @@ function App() {
 
                         {overview?.error && <div style={{ fontSize: 12, color: 'var(--danger-text)' }}><CircleAlert size={14} /> {overview.error}</div>}
 
-                        {overview?.subscriptions?.length > 0 && (
+                        {overview?.subscriptions?.length > 0 ? (
                           <div className="stack-md" style={{ gap: 8 }}>
-                            {overview.subscriptions.map((sub) => (
-                              <button
-                                key={sub.id}
-                                type="button"
-                                onClick={() => { setSubscriptionContext({ account: { ...account, ...overview }, subscription: sub }); setActivePage('subscriptionDetail'); }}
-                                style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface)', border: '1px solid var(--border-base)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', textAlign: 'left' }}
-                              >
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                                  <ProviderIcon provider={account.provider} size={16} />
-                                  <div>
-                                    <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>{sub.name}</div>
-                                    <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>{sub.quotaId || 'Subscription'}</div>
+                            {overview.subscriptions.map((sub) => {
+                              const subEnabled = !sub.state || sub.state === 'Enabled' || sub.state === 'active';
+                              const subWarn = sub.state === 'Warned' || sub.state === 'warning';
+                              const subBadgeCls = subEnabled ? 'badge-running' : (subWarn ? 'badge-warn' : 'badge-danger');
+                              const subStateText = sub.state === 'Disabled'
+                                ? '已禁用'
+                                : sub.state === 'PastDue'
+                                  ? '已欠费'
+                                  : sub.state === 'Warned'
+                                    ? '即将停用'
+                                    : (subEnabled ? '可用' : sub.state);
+                              return (
+                                <button
+                                  key={sub.id}
+                                  type="button"
+                                  onClick={() => { setSubscriptionContext({ account: { ...account, ...overview }, subscription: sub }); setActivePage('subscriptionDetail'); }}
+                                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface)', border: `1px solid ${subEnabled ? 'var(--border-base)' : 'var(--danger-border)'}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, textAlign: 'left' }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                                    <ProviderIcon provider={account.provider} size={16} />
+                                    <div style={{ minWidth: 0 }}>
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                                        <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>{sub.name}</span>
+                                        {!isDoAcc && sub.state && (
+                                          <span className={`badge ${subBadgeCls}`} style={{ padding: '1px 7px', fontSize: 11 }}>{subStateText}</span>
+                                        )}
+                                      </div>
+                                      <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                                        {sub.quotaId || 'Subscription'}{!subEnabled && sub.state ? ` · State: ${sub.state}` : ''}
+                                      </div>
+                                    </div>
                                   </div>
-                                </div>
-                                <ChevronRight size={16} style={{ color: 'var(--accent)' }} />
-                              </button>
-                            ))}
+                                  <ChevronRight size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                                </button>
+                              );
+                            })}
                           </div>
-                        )}
+                        ) : overview && !overview.error && !isDoAcc ? (
+                          <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--warn-bg)', border: '1px solid var(--warn-border)', color: 'var(--warn-text)', fontSize: 12 }}>
+                            该服务主体当前未关联任何可见的 Azure 订阅（账号尚未开通订阅，或创建服务主体时未授予订阅级 RBAC 权限）。
+                          </div>
+                        ) : null}
                       </div>
 
                       <div style={{ paddingTop: 12, borderTop: '1px solid var(--border-base)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>

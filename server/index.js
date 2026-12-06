@@ -22,6 +22,7 @@ import {
   getVmDetails,
   getVmMetrics,
   invalidateTokens,
+  listAllAccountSubscriptions,
   listSubscriptions,
   listVms,
   resetVmAccess,
@@ -309,7 +310,7 @@ app.get('/api/accounts/:id/overview', async (req, res, next) => {
 
     const [identity, subscriptions] = await Promise.all([
       resolveAccountIdentity(account, force),
-      listSubscriptions(account, force),
+      listAllAccountSubscriptions(account, force),
     ]);
     if (!account.email && identity.email) {
       const accounts = loadAccounts();
@@ -320,6 +321,26 @@ app.get('/api/accounts/:id/overview', async (req, res, next) => {
         saveAccounts(accounts);
       }
     }
+
+    const enabledCount = subscriptions.filter((s) => s.state === 'Enabled').length;
+    const warnedCount = subscriptions.filter((s) => s.state === 'Warned' || s.state === 'PastDue').length;
+    const disabledCount = subscriptions.filter((s) => s.state === 'Disabled' || s.state === 'Expired').length;
+
+    let status = 'connected';
+    let accountStatus = '状态正常';
+    if (subscriptions.length === 0) {
+      status = 'warning';
+      accountStatus = '无订阅权限';
+    } else if (enabledCount === 0 && warnedCount === 0) {
+      status = 'disabled';
+      accountStatus = '订阅已禁用';
+    } else if (warnedCount > 0) {
+      status = 'warning';
+      accountStatus = '账单告警/逾期';
+    } else if (disabledCount > 0) {
+      accountStatus = `正常 (${disabledCount} 禁用)`;
+    }
+
     return res.json({
       ...publicAccount({
         ...account,
@@ -327,8 +348,10 @@ app.get('/api/accounts/:id/overview', async (req, res, next) => {
         name: account.email || identity.email || account.name,
       }),
       displayName: identity.displayName,
-      status: 'connected',
+      status,
+      accountStatus,
       subscriptionCount: subscriptions.length,
+      enabledSubscriptionCount: enabledCount + warnedCount,
       subscriptions,
     });
   } catch (error) { next(error); }
@@ -494,7 +517,7 @@ app.get('/api/accounts/:id/subscriptions', async (req, res, next) => {
       const ov = await getDoAccountOverview(account, force);
       return res.json(ov.subscriptions || []);
     }
-    return res.json(await listSubscriptions(account, force));
+    return res.json(await listAllAccountSubscriptions(account, force));
   } catch (error) { next(error); }
 });
 

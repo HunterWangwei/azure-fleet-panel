@@ -5,14 +5,16 @@ on:
     branches:
       - main
     paths-ignore:
-      - '**.md'
+      - 'README.md'
+      - 'SECURITY.md'
       - 'LICENSE'
+      - 'build/*.md'
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       tag_name:
-        description: '指定 Release 标签（留空则自动读取 package.json 版本号，如 v4.1.1）'
+        description: '指定 Release 标签（留空则自动读取 package.json 版本号，如 v4.1.3）'
         required: false
         default: ''
       publish_release:
@@ -34,6 +36,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 22 LTS (内置 node:sqlite)
         uses: actions/setup-node@v4
@@ -90,7 +94,7 @@ jobs:
             if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
           }
 
-      - name: Determine version & assemble Release assets
+      - name: Determine version, release notes & assemble Release assets
         id: meta
         shell: pwsh
         env:
@@ -115,15 +119,13 @@ jobs:
           } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
             if ($env:INPUT_PUBLISH -eq 'true') { $shouldRelease = "true" }
           } elseif ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') {
-            # 主分支收到代码更新且当前 package.json 版本尚未发版时，自动创建 Release
             gh release view "$tag" --repo "$env:GITHUB_REPOSITORY" *> $null
             $releaseExists = ($LASTEXITCODE -eq 0)
-            # gh 返回非 0 表示 Release 不存在；重置退出码，避免 Actions 把本步骤判为失败
             $global:LASTEXITCODE = 0
             if (-not $releaseExists) {
               $shouldRelease = "true"
             } else {
-              Write-Host "Release $tag 已存在，跳过自动覆盖发版（如需重发请修改 package.json version 或手动触发 workflow_dispatch）。"
+              Write-Host "Release $tag 已存在，跳过自动覆盖发版。"
             }
           }
 
@@ -140,7 +142,6 @@ jobs:
           $zipName = "AzureFleet-$tag-win-x64.zip"
           $zipPath = Join-Path $outDir $zipName
           Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
-
           Copy-Item "dist-win/AzureFleet.exe" (Join-Path $outDir "AzureFleet.exe")
 
           $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
@@ -150,10 +151,53 @@ jobs:
             "$exeHash  AzureFleet.exe"
           ) | Set-Content -Path (Join-Path $outDir "SHA256SUMS.txt") -Encoding UTF8
 
+          # 提取当前版本更新内容：优先读取 CHANGELOG.md 对应章节，未找到则自动汇总上一标签以来的 Git 提交记录
+          $notesBody = ""
+          if (Test-Path "CHANGELOG.md") {
+            $clText = Get-Content "CHANGELOG.md" -Raw -Encoding UTF8
+            $escapedTag = [regex]::Escape($tag)
+            $escapedVer = [regex]::Escape($pkgVer)
+            $pattern = "(?ms)^##\s+(?:$escapedTag|$escapedVer)\b[^\r\n]*\r?\n(.*?)(?=^##\s+|\z)"
+            $m = [regex]::Match($clText, $pattern)
+            if ($m.Success) {
+              $notesBody = $m.Groups[1].Value.Trim()
+            }
+          }
+
+          $prevTag = ""
+          $existingTags = @(git tag --sort=-creatordate | Where-Object { $_ -ne $tag })
+          $global:LASTEXITCODE = 0
+          if ($existingTags.Count -gt 0) { $prevTag = $existingTags[0] }
+
+          if ([string]::IsNullOrWhiteSpace($notesBody)) {
+            if ($prevTag) {
+              $commits = @(git log "$prevTag..HEAD" --no-merges --pretty=format:"- %s (%h)")
+            } else {
+              $commits = @(git log -n 10 --no-merges --pretty=format:"- %s (%h)")
+            }
+            $global:LASTEXITCODE = 0
+            $notesBody = ($commits -join "`n").Trim()
+          }
+
+          $notesPath = Join-Path $env:RUNNER_TEMP "release-body.md"
+          $lines = @(
+            "### 更新内容"
+            ""
+            $notesBody
+            ""
+            "### SHA-256"
+            "- ``$zipName``: ``$zipHash``"
+            "- ``AzureFleet.exe``: ``$exeHash``"
+          )
+          if ($prevTag) {
+            $lines += ""
+            $lines += "**Full Changelog**: https://github.com/$env:GITHUB_REPOSITORY/compare/$prevTag...$tag"
+          }
+          ($lines -join "`n") | Set-Content -Path $notesPath -Encoding UTF8
+
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
           "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
-          "zip_sha256=$zipHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
-          "exe_sha256=$exeHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "notes_path=$notesPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
           "should_release=$shouldRelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
 
       - name: Upload Actions build artifact
@@ -169,19 +213,8 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Azure Fleet ${{ steps.meta.outputs.tag }}
-          generate_release_notes: true
-          body: |
-            ### Windows 64 位免安装版下载
-            - **`${{ steps.meta.outputs.zip_name }}`**：含 `AzureFleet.exe` 单文件托盘版与 `自定义配置启动.bat`，解压双击即用（自动在系统托盘常驻并打开 `http://127.0.0.1:8787`）。
-            - **`AzureFleet.exe`**：独立单文件可执行程序（内嵌 Node 22 运行时、内置 `node:sqlite` 与前后端静态资源，无需安装任何依赖）。
-
-            ### 平滑升级说明
-            - 默认数据保存在 `%LOCALAPPDATA%\AzureFleet\app\.data`，直接下载新版 `AzureFleet.exe` 运行即可自动继承全部账号与密钥。
-            - 若旧版使用同级目录 `.data` 便携存放，将原有 `.data` 文件夹放在新版 `AzureFleet.exe` 同级目录同样会自动识别并无损升级。
-
-            ### SHA-256 校验值
-            - `${{ steps.meta.outputs.zip_name }}`: `${{ steps.meta.outputs.zip_sha256 }}`
-            - `AzureFleet.exe`: `${{ steps.meta.outputs.exe_sha256 }}`
+          generate_release_notes: false
+          body_path: ${{ steps.meta.outputs.notes_path }}
           files: |
             release-assets/${{ steps.meta.outputs.zip_name }}
             release-assets/AzureFleet.exe
