@@ -9,7 +9,7 @@
 [CmdletBinding()]
 param(
     [string]$ProjectRoot,
-    [string]$NodeExe = 'D:\Program Files\nodejs\node.exe',
+    [string]$NodeExe,
     [switch]$SkipFrontend,
     [switch]$SkipServerBundle
 )
@@ -19,6 +19,25 @@ $ErrorActionPreference = 'Stop'
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Definition }
 if (-not $ProjectRoot) { $ProjectRoot = Split-Path -Parent $scriptDir }
 $ProjectRoot = (Resolve-Path $ProjectRoot).Path
+
+if (-not $NodeExe) {
+    $defaultNode = 'D:\Program Files\nodejs\node.exe'
+    if (Test-Path $defaultNode) {
+        $NodeExe = $defaultNode
+    } else {
+        $cmdNode = Get-Command node -ErrorAction SilentlyContinue
+        if ($cmdNode) { $NodeExe = $cmdNode.Source }
+    }
+}
+if (-not $NodeExe -or -not (Test-Path $NodeExe)) {
+    throw "找不到 node.exe，请安装 Node.js >= 22.5.0 或通过 -NodeExe 指定路径"
+}
+
+$nodeVerRaw = (& $NodeExe -p "process.versions.node").Trim()
+$verParts = $nodeVerRaw.Split('.')
+if ([int]$verParts[0] -lt 22 -or ([int]$verParts[0] -eq 22 -and [int]$verParts[1] -lt 5)) {
+    throw "需要 Node.js >= 22.5.0（内置 node:sqlite），当前检测到 node.exe 版本为 $nodeVerRaw ($NodeExe)"
+}
 
 $buildDir = Join-Path $ProjectRoot 'build'
 $distDir = Join-Path $ProjectRoot 'dist'
@@ -30,12 +49,14 @@ function Write-Step([string]$Text) {
     Write-Host ("==> " + $Text) -ForegroundColor Cyan
 }
 
+Write-Host ("使用 Node 运行时: {0} (v{1})" -f $NodeExe, $nodeVerRaw)
+
 # ---------------------------------------------------------------- 1. 前端产物
 if (-not $SkipFrontend) {
     Write-Step "构建前端 (vite build)"
     Push-Location $ProjectRoot
     try {
-        & node (Join-Path $ProjectRoot 'node_modules\vite\bin\vite.js') build
+        & $NodeExe (Join-Path $ProjectRoot 'node_modules\vite\bin\vite.js') build
         if ($LASTEXITCODE -ne 0) { throw "vite build 失败 (exit $LASTEXITCODE)" }
     }
     finally { Pop-Location }
@@ -49,20 +70,40 @@ if (-not (Test-Path (Join-Path $distDir 'index.html'))) {
 
 # ------------------------------------------------------------- 2. 服务端 bundle
 $serverBundle = Join-Path $buildDir 'server.cjs'
+$esbuildCli = Join-Path $ProjectRoot 'node_modules\esbuild\bin\esbuild'
+$esbuildCmd = Join-Path $ProjectRoot 'node_modules\.bin\esbuild.cmd'
+
 if (-not $SkipServerBundle) {
-    Write-Step "检查服务端 bundle (build\server.cjs)"
-    if (Test-Path $serverBundle) {
-        # 源码比 bundle 新时提示需要重建（重建依赖 esbuild，离线环境不自动执行）
+    Write-Step "构建/检查服务端 bundle (build\server.cjs)"
+    $needBundle = -not (Test-Path $serverBundle)
+    if (-not $needBundle) {
         $newer = Get-ChildItem (Join-Path $ProjectRoot 'server') -Recurse -File |
             Where-Object { $_.LastWriteTime -gt (Get-Item $serverBundle).LastWriteTime }
-        if ($newer) {
-            Write-Warning ("以下服务端源码比 bundle 新，如需包含改动请重新执行 build:server：`n  " +
-                (($newer | Select-Object -ExpandProperty Name) -join ', '))
+        if ($newer) { $needBundle = $true }
+    }
+
+    if ($needBundle) {
+        if (Test-Path $esbuildCmd) {
+            Push-Location $ProjectRoot
+            try {
+                & $esbuildCmd server/index.js --bundle --platform=node --target=node22 --format=cjs --outfile=build/server.cjs
+                if ($LASTEXITCODE -ne 0) { throw "esbuild 打包失败 (exit $LASTEXITCODE)" }
+            }
+            finally { Pop-Location }
+        } elseif (Test-Path $esbuildCli) {
+            Push-Location $ProjectRoot
+            try {
+                & $NodeExe $esbuildCli server/index.js --bundle --platform=node --target=node22 --format=cjs --outfile=build/server.cjs
+                if ($LASTEXITCODE -ne 0) { throw "esbuild 打包失败 (exit $LASTEXITCODE)" }
+            }
+            finally { Pop-Location }
+        } elseif (Test-Path $serverBundle) {
+            Write-Warning "未安装 esbuild，已离线复用现有 build\server.cjs"
         } else {
-            Write-Host "  bundle 已是最新。"
+            throw "缺少 build\server.cjs，请先执行 npm install && npm run build:server"
         }
     } else {
-        throw "缺少 build\server.cjs，请先执行 npm run build:server（需要 esbuild）"
+        Write-Host "  bundle 已是最新。"
     }
 }
 
@@ -96,19 +137,22 @@ if (-not (Test-Path $csc)) { $csc = 'C:\Windows\Microsoft.NET\Framework\v4.0.303
 if (-not (Test-Path $csc)) { throw "找不到 csc.exe（需要 .NET Framework 4.x）" }
 
 $assemblyInfoPath = Join-Path $objDir 'AssemblyInfo.cs'
-$version = (Get-Content (Join-Path $ProjectRoot 'package.json') -Raw | ConvertFrom-Json).version
+$rawVersion = (Get-Content (Join-Path $ProjectRoot 'package.json') -Raw | ConvertFrom-Json).version
+$cleanVersion = ($rawVersion -split '-')[0]
+if ($cleanVersion.Split('.').Count -lt 3) { $cleanVersion = "$cleanVersion.0" }
+
 $assemblyInfo = @'
 using System.Reflection;
 using System.Runtime.InteropServices;
 
 [assembly: AssemblyTitle("Azure Fleet")]
-[assembly: AssemblyDescription("本地优先的 Azure 多账号与虚拟机管理控制台")]
+[assembly: AssemblyDescription("Azure 与 DigitalOcean 双云多账号开机面板")]
 [assembly: AssemblyProduct("Azure Fleet")]
 [assembly: AssemblyCopyright("MIT License")]
 [assembly: ComVisible(false)]
 [assembly: AssemblyVersion("__VER__")]
 [assembly: AssemblyFileVersion("__VER__")]
-'@ -replace '__VER__', $version
+'@ -replace '__VER__', $cleanVersion
 Set-Content -Path $assemblyInfoPath -Value $assemblyInfo -Encoding UTF8
 
 $cscArgs = @(
@@ -143,9 +187,9 @@ Write-Step "打包完成"
 $exe = Get-Item $exePath
 Write-Host ("  产物: {0}" -f $exe.FullName)
 Write-Host ("  大小: {0:N2} MB" -f ($exe.Length / 1MB))
-Write-Host ("  版本: {0}" -f $version)
+Write-Host ("  版本: {0}" -f $rawVersion)
 Write-Host ""
 Write-Host "  使用方式：双击 AzureFleet.exe，浏览器自动打开 http://127.0.0.1:8787/"
 Write-Host "  首次运行会将运行时解包到 %LOCALAPPDATA%\AzureFleet\app"
-Write-Host "  加密凭据保存在 %LOCALAPPDATA%\AzureFleet\app\.data"
+Write-Host "  加密凭据保存在 %LOCALAPPDATA%\AzureFleet\app\.data（若 exe 同目录已有 .data 则优先沿用）"
 Write-Host ""

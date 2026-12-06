@@ -1,0 +1,185 @@
+name: Build & Release Windows
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: '指定 Release 标签（留空则自动读取 package.json 版本号，如 v4.1.1）'
+        required: false
+        default: ''
+      publish_release:
+        description: '编译完成后自动发布到 GitHub Releases'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: Windows x64 单文件编译与发版
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS (内置 node:sqlite)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci || npm install --no-audit --no-fund
+
+      - name: Build frontend & server bundle
+        run: |
+          npm run build
+          npm run build:server
+
+      - name: Compile single-file AzureFleet.exe (C# WinForms Tray + Splash)
+        shell: pwsh
+        run: |
+          $nodePath = (Get-Command node).Source
+          powershell -NoProfile -ExecutionPolicy Bypass -File build/build-win.ps1 -SkipFrontend -SkipServerBundle -NodeExe "$nodePath"
+
+      - name: End-to-End smoke test on Windows runner
+        shell: pwsh
+        run: |
+          $smokeDir = Join-Path $env:RUNNER_TEMP "azure-fleet-smoke"
+          if (Test-Path $smokeDir) { Remove-Item -Recurse -Force $smokeDir }
+          $exe = Resolve-Path "dist-win/AzureFleet.exe"
+          $proc = Start-Process -FilePath $exe -ArgumentList @("--console", "--no-browser", "--port", "18787", "--data-dir", $smokeDir) -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $health = Invoke-RestMethod -Uri "http://127.0.0.1:18787/api/health" -TimeoutSec 2
+                if ($health.ok -eq $true) {
+                  $ok = $true
+                  Write-Host "Health check passed: providers=$($health.providers -join ',')"
+                  break
+                }
+              } catch {}
+            }
+            if (-not $ok) {
+              $logDir = Join-Path $smokeDir "logs"
+              if (Test-Path $logDir) { Get-ChildItem $logDir | ForEach-Object { Get-Content $_.FullName } }
+              throw "AzureFleet.exe 健康检查未通过"
+            }
+            $html = (Invoke-WebRequest -Uri "http://127.0.0.1:18787/" -UseBasicParsing -TimeoutSec 5).Content
+            if ($html -notmatch 'id="root"') { throw "前端首页挂载校验失败" }
+            $dbFile = Join-Path $smokeDir "app\.data\azure-fleet.db"
+            if (-not (Test-Path $dbFile)) { throw "SQLite 数据库未自动初始化: $dbFile" }
+            Write-Host "End-to-End Windows smoke test succeeded!"
+          }
+          finally {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+          }
+
+      - name: Determine version & assemble Release assets
+        id: meta
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $pkgVer = $pkg.version
+
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = $env:INPUT_TAG.Trim()
+          } else {
+            $tag = "v$pkgVer"
+          }
+
+          $shouldRelease = "false"
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $shouldRelease = "true"
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            if ($env:INPUT_PUBLISH -eq 'true') { $shouldRelease = "true" }
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') {
+            # 主分支收到代码更新且当前 package.json 版本尚未发版时，自动创建 Release
+            gh release view "$tag" --repo "$env:GITHUB_REPOSITORY" *> $null
+            if ($LASTEXITCODE -ne 0) {
+              $shouldRelease = "true"
+            } else {
+              Write-Host "Release $tag 已存在，跳过自动覆盖发版（如需重发请修改 package.json version 或手动触发 workflow_dispatch）。"
+            }
+          }
+
+          $stageDir = Join-Path $env:RUNNER_TEMP "release-stage"
+          $outDir = Join-Path $PWD "release-assets"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          Copy-Item "dist-win/AzureFleet.exe" (Join-Path $stageDir "AzureFleet.exe")
+          Copy-Item "build/自定义配置启动.bat" (Join-Path $stageDir "自定义配置启动.bat")
+          Copy-Item "README.md" (Join-Path $stageDir "README.md")
+          Copy-Item "LICENSE" (Join-Path $stageDir "LICENSE")
+
+          $zipName = "AzureFleet-$tag-win-x64.zip"
+          $zipPath = Join-Path $outDir $zipName
+          Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+          Copy-Item "dist-win/AzureFleet.exe" (Join-Path $outDir "AzureFleet.exe")
+
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          $exeHash = (Get-FileHash (Join-Path $outDir "AzureFleet.exe") -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$zipHash  $zipName"
+            "$exeHash  AzureFleet.exe"
+          ) | Set-Content -Path (Join-Path $outDir "SHA256SUMS.txt") -Encoding UTF8
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "zip_sha256=$zipHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "exe_sha256=$exeHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "should_release=$shouldRelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+
+      - name: Upload Actions build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AzureFleet-${{ steps.meta.outputs.tag }}-win-x64
+          path: release-assets/*
+          retention-days: 30
+
+      - name: Publish to GitHub Releases
+        if: steps.meta.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Azure Fleet ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            ### Windows 64 位免安装版下载
+            - **`${{ steps.meta.outputs.zip_name }}`**：含 `AzureFleet.exe` 单文件托盘版与 `自定义配置启动.bat`，解压双击即用（自动在系统托盘常驻并打开 `http://127.0.0.1:8787`）。
+            - **`AzureFleet.exe`**：独立单文件可执行程序（内嵌 Node 22 运行时、内置 `node:sqlite` 与前后端静态资源，无需安装任何依赖）。
+
+            ### 平滑升级说明
+            - 默认数据保存在 `%LOCALAPPDATA%\AzureFleet\app\.data`，直接下载新版 `AzureFleet.exe` 运行即可自动继承全部账号与密钥。
+            - 若旧版使用同级目录 `.data` 便携存放，将原有 `.data` 文件夹放在新版 `AzureFleet.exe` 同级目录同样会自动识别并无损升级。
+
+            ### SHA-256 校验值
+            - `${{ steps.meta.outputs.zip_name }}`: `${{ steps.meta.outputs.zip_sha256 }}`
+            - `AzureFleet.exe`: `${{ steps.meta.outputs.exe_sha256 }}`
+          files: |
+            release-assets/${{ steps.meta.outputs.zip_name }}
+            release-assets/AzureFleet.exe
+            release-assets/SHA256SUMS.txt

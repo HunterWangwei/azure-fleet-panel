@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param(
     [string]$ProjectRoot,
-    [string]$NodeExe = 'D:\Program Files\nodejs\node.exe',
+    [string]$NodeExe,
     [string]$OutFile
 )
 
@@ -15,6 +15,16 @@ if (-not $ProjectRoot) {
     $ProjectRoot = Split-Path -Parent $scriptDir
 }
 if (-not $OutFile) { $OutFile = Join-Path $ProjectRoot 'build\payload.bin' }
+
+if (-not $NodeExe) {
+    $defaultNode = 'D:\Program Files\nodejs\node.exe'
+    if (Test-Path $defaultNode) {
+        $NodeExe = $defaultNode
+    } else {
+        $cmdNode = Get-Command node -ErrorAction SilentlyContinue
+        if ($cmdNode) { $NodeExe = $cmdNode.Source }
+    }
+}
 
 function Add-PayloadEntry {
     param(
@@ -51,7 +61,7 @@ $distDir = Join-Path $ProjectRoot 'dist'
 
 if (-not (Test-Path $serverBundle)) { throw "缺少服务端 bundle: $serverBundle（先运行 npm run build:server）" }
 if (-not (Test-Path $distDir)) { throw "缺少前端产物目录: $distDir（先运行 npm run build）" }
-if (-not (Test-Path $NodeExe)) { throw "找不到 node.exe: $NodeExe（用 -NodeExe 指定路径）" }
+if (-not $NodeExe -or -not (Test-Path $NodeExe)) { throw "找不到 node.exe: $NodeExe（请安装 Node.js >= 22.5 或用 -NodeExe 指定路径）" }
 
 $entries = New-Object System.Collections.ArrayList
 

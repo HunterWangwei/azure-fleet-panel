@@ -2,7 +2,9 @@
 node_modules/
 dist/
 dist-win/
+build/obj/
 build/payload.bin
+build/server.cjs
 
 # 本地加密凭据与缓存（切勿提交）
 .data/

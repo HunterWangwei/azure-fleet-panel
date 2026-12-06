@@ -35,8 +35,10 @@ namespace AzureFleet
         private const int DefaultPort = 8787;
         private const int HealthTimeoutSeconds = 90;
 
+        internal static string ExeDir;
         internal static string RootDir;
         internal static string AppDir;
+        internal static string DataHomeDir;
         internal static string LogDir;
         internal static int Port = DefaultPort;
         internal static bool ConsoleMode;
@@ -57,6 +59,7 @@ namespace AzureFleet
 
             // 便携模式：exe 同目录放置 portable.txt 时，数据随 exe 走
             string exeDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+            ExeDir = exeDir;
             if (string.IsNullOrEmpty(explicitDataDir) && exeDir != null && File.Exists(Path.Combine(exeDir, "portable.txt")))
             {
                 RootDir = Path.Combine(exeDir, "AzureFleetData");
@@ -90,6 +93,20 @@ namespace AzureFleet
 
             AppDir = Path.Combine(RootDir, "app");
             LogDir = Path.Combine(RootDir, "logs");
+            string envHome = Environment.GetEnvironmentVariable("AZURE_FLEET_HOME");
+            if (!string.IsNullOrEmpty(envHome))
+            {
+                DataHomeDir = Path.GetFullPath(envHome);
+            }
+            else if (string.IsNullOrEmpty(explicitDataDir) && !string.IsNullOrEmpty(exeDir) && Directory.Exists(Path.Combine(exeDir, ".data")))
+            {
+                // 兼容将旧版同级 .data 目录直接放在 AzureFleet.exe 旁边平滑升级的场景
+                DataHomeDir = exeDir;
+            }
+            else
+            {
+                DataHomeDir = AppDir;
+            }
 
             // ---- 单实例控制 ----
             bool ownedMutex = false;
@@ -138,7 +155,10 @@ namespace AzureFleet
                     Application.SetCompatibleTextRenderingDefault(false);
                 }
 
-                using (Runtime runtime = new Runtime(explicitPort > 0 ? explicitPort : DefaultPort))
+                int envPort = 0;
+                int.TryParse(Environment.GetEnvironmentVariable("PORT"), out envPort);
+                int startPort = explicitPort > 0 ? explicitPort : (envPort > 0 ? envPort : DefaultPort);
+                using (Runtime runtime = new Runtime(startPort))
                 {
                     exitCode = runtime.Run();
                 }
@@ -187,7 +207,13 @@ namespace AzureFleet
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("打开数据目录", null, delegate
                 {
-                    try { Process.Start("explorer.exe", Path.Combine(AppDir, ".data")); } catch { }
+                    try
+                    {
+                        string dataPath = Path.Combine(DataHomeDir ?? AppDir, ".data");
+                        Directory.CreateDirectory(dataPath);
+                        Process.Start("explorer.exe", dataPath);
+                    }
+                    catch { }
                 });
                 menu.Items.Add("打开日志目录", null, delegate
                 {
@@ -372,9 +398,14 @@ namespace AzureFleet
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
+                string envHost = Environment.GetEnvironmentVariable("HOST");
                 psi.EnvironmentVariables["PORT"] = Port.ToString();
-                psi.EnvironmentVariables["HOST"] = "127.0.0.1";
+                psi.EnvironmentVariables["HOST"] = string.IsNullOrEmpty(envHost) ? "127.0.0.1" : envHost;
                 psi.EnvironmentVariables["NODE_ENV"] = "production";
+                if (!string.IsNullOrEmpty(DataHomeDir))
+                {
+                    psi.EnvironmentVariables["AZURE_FLEET_HOME"] = DataHomeDir;
+                }
 
                 _localAppData = Path.Combine(LogDir, "server-" + DateTime.Now.ToString("yyyyMMdd") + ".log");
 

@@ -2,12 +2,13 @@
 
 **Azure 与 DigitalOcean 双云多账号开机面板。** 在一个本地面板里管理多个 Azure 服务主体和 DigitalOcean API Token：开机、换 IP、配防火墙、看流量账单、收封号告警。
 
+[![Build & Release](https://github.com/HunterWangwei/azure-fleet-panel/actions/workflows/release.yml/badge.svg)](https://github.com/HunterWangwei/azure-fleet-panel/actions/workflows/release.yml)
 [![Release](https://img.shields.io/github/v/release/HunterWangwei/azure-fleet-panel)](https://github.com/HunterWangwei/azure-fleet-panel/releases/latest)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.5-339933)](https://nodejs.org)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 - **本地运行**：凭据用 `AES-256-GCM` 加密存在本机 SQLite（`.data/azure-fleet.db`），不经过任何第三方服务器。
-- **开箱即用**：提供 Windows 免安装单文件版 `AzureFleet.exe`，也可用 Node.js 源码部署到 Linux / macOS。
+- **开箱即用**：由 GitHub Actions 自动编译发布 Windows 免安装单文件托盘版 `AzureFleet.exe`，也可用 Node.js 源码部署到 Linux / macOS。
 
 > [!WARNING]
 > 面板托管的凭据可以创建和删除云服务器。默认只监听 `127.0.0.1`；如需通过内网、Tailscale 或反向代理远程访问，请务必设置面板密码并启用 HTTPS。
@@ -54,8 +55,8 @@
 
 ### Windows 免安装版
 
-1. 从 [Releases](https://github.com/HunterWangwei/azure-fleet-panel/releases/latest) 下载 `AzureFleet-v4.1-win-x64.zip` 并解压。
-2. 双击 `AzureFleet.exe`，浏览器会自动打开 `http://127.0.0.1:8787`。
+1. 从 [Releases](https://github.com/HunterWangwei/azure-fleet-panel/releases/latest) 下载最新版 `AzureFleet-v*-win-x64.zip` 解压（或直接下载单文件 `AzureFleet.exe`）。
+2. 双击 `AzureFleet.exe`，程序将在系统托盘常驻并自动打开 `http://127.0.0.1:8787`。
    如出现 SmartScreen 提示，点击「更多信息 → 仍要运行」。
 3. 如需修改端口、面板密码或代理，编辑同目录下的 `自定义配置启动.bat` 后双击运行。
 
@@ -100,7 +101,7 @@ az ad sp create-for-rbac --name "azure-fleet-$(date +%s)" --role Contributor --s
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | 监听地址，容器或反代部署时可设为 `0.0.0.0` |
 | `PORT` | `8787` | 服务端口 |
-| `AZURE_FLEET_HOME` | 运行目录 | `.data/` 所在目录（Windows 版默认为 exe 所在目录） |
+| `AZURE_FLEET_HOME` | 运行目录 | `.data/` 所在目录（Windows 托盘版默认存于 `%LOCALAPPDATA%\AzureFleet\app`，若 exe 同目录已有 `.data/` 则优先沿用） |
 | `AZURE_PANEL_MASTER_KEY` | 自动生成 | 凭据加密主密钥，未设置时生成并保存到 `.data/master.key` |
 | `AZURE_PANEL_PASSWORD` | 空 | 面板登录密码，优先于界面中设置的密码 |
 | `AZURE_PANEL_PROXY` | 空 | 全局默认代理；界面中保存全局代理后以界面为准 |
@@ -118,14 +119,14 @@ az ad sp create-for-rbac --name "azure-fleet-$(date +%s)" --role Contributor --s
 
 ## 数据与升级
 
-首次运行会在程序目录创建 `.data/`（已加入 `.gitignore`）：
+首次运行会自动创建 `.data/`（已加入 `.gitignore`）：
 
 | 文件 | 内容 |
 | --- | --- |
 | `.data/master.key` | 自动生成的 32 字节主密钥（权限 `0600`），未设置 `AZURE_PANEL_MASTER_KEY` 时使用 |
 | `.data/azure-fleet.db` | SQLite（WAL）数据库：账号凭据与代理、全局设置与密码哈希、SSH 密钥、资源缓存。敏感字段均加密存储 |
 
-**升级**：用新版程序覆盖旧版，保留 `.data/` 文件夹即可。启动时自动升级表结构，旧版 `.enc.json` 数据也会自动迁移。
+**升级**：Windows 托盘版直接替换新版 `AzureFleet.exe` 即可自动继承 `%LOCALAPPDATA%\AzureFleet\app\.data` 中的数据（若将旧版 `.data/` 放在 `AzureFleet.exe` 同级目录也会自动识别沿用）。启动时自动升级表结构，旧版 `.enc.json` 数据也会自动迁移。
 
 > [!IMPORTANT]
 > 请妥善备份 `.data/master.key`。丢失或更换主密钥后，已保存的凭据将无法解密。
@@ -137,6 +138,8 @@ az ad sp create-for-rbac --name "azure-fleet-$(date +%s)" --role Contributor --s
 
 ```text
 azure-fleet-panel/
+├── .github/workflows/
+│   └── release.yml        # GitHub Actions 自动编译 Windows 单文件版并发布 Releases
 ├── index.html             # 前端入口
 ├── vite.config.js         # Vite 配置与 /api 代理
 ├── src/
@@ -154,7 +157,7 @@ azure-fleet-panel/
 │   ├── monitor.js         # 定时巡检与 Webhook 推送
 │   ├── cache.js           # 内存 + SQLite 缓存
 │   └── runtime-paths.js   # 源码模式与单文件 exe 路径解析
-└── build/                 # Windows 单文件版打包脚本
+└── build/                 # Windows C# 托盘启动器与单文件打包脚本
 ```
 
 </details>
