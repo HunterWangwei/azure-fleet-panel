@@ -302,7 +302,7 @@ app.get('/api/accounts/:id/overview', async (req, res, next) => {
         ...publicAccount({
           ...account,
           email: account.email || doOverview.email,
-          name: account.email || doOverview.email || account.name,
+          name: account.name || account.email || doOverview.email,
         }),
         ...doOverview,
       });
@@ -345,7 +345,7 @@ app.get('/api/accounts/:id/overview', async (req, res, next) => {
       ...publicAccount({
         ...account,
         email: account.email || identity.email,
-        name: account.email || identity.email || account.name,
+        name: account.name || account.email || identity.email,
       }),
       displayName: identity.displayName,
       status,
@@ -485,15 +485,61 @@ app.patch('/api/accounts/:id/profile', (req, res, next) => {
     const accounts = loadAccounts();
     const account = accounts.find((item) => item.id === req.params.id);
     if (!account) return res.status(404).json({ error: '账号不存在' });
-    const email = req.body.email?.trim();
-    if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('请输入有效的邮箱地址');
-    account.email = email;
-    account.name = email;
+    const rawEmail = req.body.email !== undefined ? String(req.body.email || '').trim() : account.email;
+    const rawName = req.body.name !== undefined ? String(req.body.name || '').trim() : '';
+    if (rawEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(rawEmail)) {
+      throw new Error('邮箱格式不正确，请填写有效邮箱或留空');
+    }
+    if (!rawName && !rawEmail) {
+      throw new Error('备注名称与邮箱不能同时为空');
+    }
+    account.email = rawEmail || null;
+    account.name = rawName || rawEmail || account.name;
     saveAccounts(accounts);
     invalidateCache(`identity:${account.id}`);
     invalidateCache(`do:overview:${account.id}`);
     invalidateCache(`vms:${account.id}`);
     res.json(publicAccount(account));
+  } catch (error) { next(error); }
+});
+
+app.post('/api/accounts/batch-proxy', async (req, res, next) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    if (!ids.length) throw new Error('请先选择需要配置代理的账号');
+    const proxy = validateProxy(req.body?.proxy?.trim());
+    const accounts = loadAccounts();
+    const targets = accounts.filter((item) => ids.includes(item.id));
+    if (!targets.length) throw new Error('未找到匹配的账号');
+
+    if (proxy) {
+      await testAccountConnection({ ...targets[0], proxy });
+    }
+    for (const acc of targets) {
+      acc.proxy = proxy;
+      invalidateTokens(acc.id);
+      invalidateCache(`identity:${acc.id}`);
+      invalidateCache(`subscriptions:${acc.id}`);
+      invalidateCache(`subscriptions:all:${acc.id}`);
+      invalidateCache(`do:overview:${acc.id}`);
+      invalidateCache(`vms:${acc.id}`);
+    }
+    saveAccounts(accounts);
+    res.json({ updated: targets.length, proxy });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/accounts/batch-delete', (req, res, next) => {
+  try {
+    const ids = new Set(Array.isArray(req.body?.ids) ? req.body.ids : []);
+    if (!ids.size) throw new Error('请先选择需要移除的账号');
+    const accounts = loadAccounts();
+    const nextAccounts = accounts.filter((item) => !ids.has(item.id));
+    const removed = accounts.length - nextAccounts.length;
+    saveAccounts(nextAccounts);
+    for (const id of ids) invalidateTokens(id);
+    invalidateCache();
+    res.json({ removed });
   } catch (error) { next(error); }
 });
 

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import {
   Activity, ArrowLeft, BarChart3, Bell, Check, ChevronRight, CircleAlert, Cloud,
   Copy, Cpu, Database, DollarSign, Download, Globe2, HardDrive, KeyRound, Layers3,
-  LayoutDashboard, LoaderCircle, Lock, LogOut, Mail, Menu, Monitor, Moon,
+  LayoutDashboard, LayoutGrid, List, LoaderCircle, Lock, LogOut, Mail, Menu, Monitor, Moon,
   MoreHorizontal, Network, Play, Plus, RefreshCw, RotateCw, Search, Server,
   Settings, ShieldCheck, Square, Sun, Tag, Terminal, Trash2, Upload, Users, X, Zap,
 } from 'lucide-react';
@@ -1227,6 +1227,7 @@ function ProxySettings({ account, onClose, onDone }) {
 }
 
 function AccountProfile({ account, onClose, onDone }) {
+  const [name, setName] = useState(account.name || '');
   const [email, setEmail] = useState(account.email || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -1236,7 +1237,7 @@ function AccountProfile({ account, onClose, onDone }) {
     setBusy(true);
     setError('');
     try {
-      await api(`/api/accounts/${account.id}/profile`, { method: 'PATCH', body: JSON.stringify({ email }) });
+      await api(`/api/accounts/${account.id}/profile`, { method: 'PATCH', body: JSON.stringify({ name, email }) });
       await onDone();
       onClose();
     } catch (err) {
@@ -1247,19 +1248,70 @@ function AccountProfile({ account, onClose, onDone }) {
   };
 
   return (
-    <Modal title="设置账号邮箱备注" onClose={onClose}>
+    <Modal title="编辑账号备注与邮箱" onClose={onClose}>
       <form onSubmit={submit}>
         <div className="modal-body stack-md">
-          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>设置后将在列表与通知告警中作为该服务主体的显示名称。</p>
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>支持自定义简短备注名（如「韩国学生号-01」「新加坡主力」）便于多账号检索区分。</p>
           <div>
-            <label className="field-label">账号邮箱</label>
-            <input className="input-control" type="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} placeholder="ops@example.com" />
+            <label className="field-label">显示备注名称</label>
+            <input className="input-control" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="如：主力学生号-01 或直接填邮箱" />
+          </div>
+          <div>
+            <label className="field-label">关联邮箱 (可选)</label>
+            <input className="input-control" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="ops@example.com" />
           </div>
           {error && <div className="badge badge-danger" style={{ padding: '8px 12px', borderRadius: 8 }}><CircleAlert size={15} /> {error}</div>}
         </div>
         <footer className="modal-foot">
           <button type="button" className="btn btn-secondary" onClick={onClose}>取消</button>
           <button className="btn btn-primary" disabled={busy}>{busy ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />} 保存</button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
+function BatchAccountProxyModal({ targets, onClose, onDone }) {
+  const [proxy, setProxy] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await api('/api/accounts/batch-proxy', {
+        method: 'POST',
+        body: JSON.stringify({ ids: targets.map((a) => a.id), proxy }),
+      });
+      await onDone(proxy ? `已为 ${targets.length} 个账号配置独立代理` : `已将 ${targets.length} 个账号恢复为全局默认代理`);
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={`批量设置代理 · 已选 ${targets.length} 个账号`} onClose={onClose}>
+      <form onSubmit={submit}>
+        <div className="modal-body stack-md">
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+            输入 <code>socks5://</code> 或 <code>socks5h://</code> 代理地址统一绑定到所选账号；留空直接保存则批量清除独立代理并恢复继承全局设置。
+          </p>
+          <div>
+            <label className="field-label">SOCKS5 代理地址（留空则恢复全局默认）</label>
+            <input className="input-control mono" autoFocus value={proxy} onChange={(e) => setProxy(e.target.value)} placeholder="socks5h://user:password@127.0.0.1:1080" />
+          </div>
+          {error && <div className="badge badge-danger" style={{ padding: '8px 12px', borderRadius: 8 }}><CircleAlert size={15} /> {error}</div>}
+        </div>
+        <footer className="modal-foot">
+          <button type="button" className="btn btn-secondary" onClick={onClose}>取消</button>
+          <button className="btn btn-primary" disabled={busy}>
+            {busy ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />} {proxy.trim() ? '测试连通性并批量应用' : '批量恢复全局默认'}
+          </button>
         </footer>
       </form>
     </Modal>
@@ -1553,9 +1605,27 @@ function App() {
   const [rescueUser, setRescueUser] = useState('root');
   const [rescuePwd, setRescuePwd] = useState('');
 
-  const [accountOverviews, setAccountOverviews] = useState({});
+  const [accountOverviews, setAccountOverviews] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('azure-fleet-overviews-snap') || '{}'); } catch { return {}; }
+  });
   const [accountCosts, setAccountCosts] = useState({});
+  const [accountsRefreshing, setAccountsRefreshing] = useState(false);
+  const [costBatchBusy, setCostBatchBusy] = useState(false);
+  const [accountViewMode, setAccountViewMode] = useState(() => {
+    try { return localStorage.getItem('azure-fleet-accounts-view') || 'list'; } catch { return 'list'; }
+  });
+  const [accountSearch, setAccountSearch] = useState('');
+  const [accountProviderFilter, setAccountProviderFilter] = useState('all');
+  const [accountHealthFilter, setAccountHealthFilter] = useState('all');
+  const [accountQuotaFilter, setAccountQuotaFilter] = useState('all');
+  const [accountProxyFilter, setAccountProxyFilter] = useState('all');
+  const [accountSort, setAccountSort] = useState('default');
+  const [selectedAccounts, setSelectedAccounts] = useState(new Set());
   const [subscriptionContext, setSubscriptionContext] = useState(null);
+
+  useEffect(() => {
+    try { localStorage.setItem('azure-fleet-accounts-view', accountViewMode); } catch {}
+  }, [accountViewMode]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -1608,19 +1678,47 @@ function App() {
   };
 
   const loadAccounts = async (force = false) => {
-    const rows = await api('/api/accounts');
-    setAccounts(rows);
-    const summaries = await Promise.allSettled(rows.map((acc) => api(`/api/accounts/${acc.id}/overview${force ? '?refresh=1' : ''}`)));
-    const map = {};
-    summaries.forEach((res, idx) => {
-      map[rows[idx].id] = res.status === 'fulfilled' ? res.value : { ...rows[idx], status: 'error', error: res.reason.message, subscriptions: [] };
-    });
-    setAccountOverviews(map);
-    setAccounts((cur) => {
-      const next = cur.map((acc) => (map[acc.id]?.email ? { ...acc, name: map[acc.id].name, email: map[acc.id].email } : acc));
-      try { localStorage.setItem('azure-fleet-accounts-snap', JSON.stringify(next)); } catch {}
-      return next;
-    });
+    setAccountsRefreshing(true);
+    try {
+      const rows = await api('/api/accounts');
+      setAccounts(rows);
+      try { localStorage.setItem('azure-fleet-accounts-snap', JSON.stringify(rows)); } catch {}
+      setSelectedAccounts((prev) => new Set([...prev].filter((id) => rows.some((r) => r.id === id))));
+
+      const collected = {};
+      let cursor = 0;
+      const concurrency = 5;
+      const workers = Array.from({ length: Math.min(concurrency, rows.length) }, async () => {
+        while (cursor < rows.length) {
+          const idx = cursor;
+          cursor += 1;
+          const acc = rows[idx];
+          try {
+            const val = await api(`/api/accounts/${acc.id}/overview${force ? '?refresh=1' : ''}`);
+            collected[acc.id] = val;
+          } catch (err) {
+            collected[acc.id] = { ...acc, status: 'error', accountStatus: '连接异常', error: err.message, subscriptions: [] };
+          }
+          setAccountOverviews((prev) => ({ ...prev, [acc.id]: collected[acc.id] }));
+        }
+      });
+      await Promise.all(workers);
+
+      setAccountOverviews((prev) => {
+        const clean = {};
+        rows.forEach((r) => { if (collected[r.id] || prev[r.id]) clean[r.id] = collected[r.id] || prev[r.id]; });
+        try { localStorage.setItem('azure-fleet-overviews-snap', JSON.stringify(clean)); } catch {}
+        return clean;
+      });
+      setAccounts((cur) => {
+        const next = cur.map((acc) => (collected[acc.id]?.email ? { ...acc, name: collected[acc.id].name || acc.name, email: collected[acc.id].email } : acc));
+        try { localStorage.setItem('azure-fleet-accounts-snap', JSON.stringify(next)); } catch {}
+        return next;
+      });
+      if (force) setToast({ type: 'success', message: `已刷新全部 ${rows.length} 个云账号状态` });
+    } finally {
+      setAccountsRefreshing(false);
+    }
   };
 
   const loadAccountCost = async (account) => {
@@ -1630,6 +1728,32 @@ function App() {
       setAccountCosts((cur) => ({ ...cur, [account.id]: value }));
     } catch (err) {
       setAccountCosts((cur) => ({ ...cur, [account.id]: { error: err.message } }));
+    }
+  };
+
+  const batchLoadAccountCosts = async (targetList) => {
+    const candidates = targetList.filter((a) => {
+      if (a.provider === 'digitalocean') return false;
+      const ov = accountOverviews[a.id];
+      return !ov || ov.status === 'connected' || ov.status === 'warning';
+    });
+    if (!candidates.length) {
+      setToast({ message: '当前列表没有需要单独查询账单的可用 Azure 账号（DO 账单已自动实时加载）' });
+      return;
+    }
+    setCostBatchBusy(true);
+    try {
+      let cursor = 0;
+      const workers = Array.from({ length: Math.min(4, candidates.length) }, async () => {
+        while (cursor < candidates.length) {
+          const acc = candidates[cursor++];
+          await loadAccountCost(acc);
+        }
+      });
+      await Promise.all(workers);
+      setToast({ type: 'success', message: `已完成 ${candidates.length} 个 Azure 账号的账单查询` });
+    } finally {
+      setCostBatchBusy(false);
     }
   };
 
@@ -1868,6 +1992,122 @@ function App() {
 
   const azureAccountCount = accounts.filter((a) => (a.provider || 'azure') !== 'digitalocean').length;
   const doAccountCount = accounts.filter((a) => a.provider === 'digitalocean').length;
+
+  const vmCountsByAccount = useMemo(() => {
+    const map = {};
+    vms.forEach((vm) => {
+      if (!map[vm.accountId]) map[vm.accountId] = { total: 0, running: 0 };
+      map[vm.accountId].total += 1;
+      if (vm.powerState === 'running') map[vm.accountId].running += 1;
+    });
+    return map;
+  }, [vms]);
+
+  const enrichedAccounts = useMemo(() => accounts.map((acc, index) => {
+    const ov = accountOverviews[acc.id];
+    const isDoAcc = acc.provider === 'digitalocean';
+    const vmStat = vmCountsByAccount[acc.id] || { total: 0, running: 0 };
+    const subs = ov?.subscriptions || [];
+    const st = ov?.status || 'checking';
+    const healthBucket = st === 'connected'
+      ? 'healthy'
+      : (st === 'disabled' || st === 'error' || st === 'locked')
+        ? 'dead'
+        : st === 'warning'
+          ? 'warn'
+          : 'checking';
+
+    const quotaTags = subs.map((s) => String(s.quotaId || '').toLowerCase()).join(' ');
+    const costObj = accountCosts[acc.id];
+    const numericCost = isDoAcc
+      ? (ov?.monthToDateUsage != null ? Number(ov.monthToDateUsage) : -1)
+      : (costObj && !costObj.loading && !costObj.error ? Number(costObj.actual || 0) : -1);
+
+    return {
+      account: acc,
+      overview: ov,
+      isDoAcc,
+      vmStat,
+      subs,
+      healthBucket,
+      quotaTags,
+      numericCost,
+      index,
+    };
+  }), [accounts, accountOverviews, vmCountsByAccount, accountCosts]);
+
+  const accountHealthCounts = useMemo(() => {
+    const c = { healthy: 0, dead: 0, warn: 0 };
+    enrichedAccounts.forEach((item) => {
+      if (item.healthBucket === 'healthy') c.healthy += 1;
+      else if (item.healthBucket === 'dead') c.dead += 1;
+      else if (item.healthBucket === 'warn') c.warn += 1;
+    });
+    return c;
+  }, [enrichedAccounts]);
+
+  const filteredAccounts = useMemo(() => {
+    const q = accountSearch.trim().toLowerCase();
+    const list = enrichedAccounts.filter((item) => {
+      const { account: acc, overview: ov, isDoAcc, subs, healthBucket, quotaTags } = item;
+      const prov = isDoAcc ? 'digitalocean' : 'azure';
+      if (accountProviderFilter !== 'all' && prov !== accountProviderFilter) return false;
+      if (accountHealthFilter !== 'all' && healthBucket !== accountHealthFilter) return false;
+      if (accountProxyFilter === 'custom' && !acc.proxy) return false;
+      if (accountProxyFilter === 'global' && acc.proxy) return false;
+      if (accountQuotaFilter !== 'all') {
+        if (accountQuotaFilter === 'do' && !isDoAcc) return false;
+        if (accountQuotaFilter === 'students' && !quotaTags.includes('student')) return false;
+        if (accountQuotaFilter === 'freetrial' && !quotaTags.includes('freetrial')) return false;
+        if (accountQuotaFilter === 'payg' && !quotaTags.includes('payasyougo') && !quotaTags.includes('msdn')) return false;
+      }
+      if (!q) return true;
+      const subText = subs.map((s) => `${s.name} ${s.id} ${s.quotaId || ''} ${s.state || ''}`).join(' ');
+      const haystack = [
+        acc.name,
+        acc.email,
+        ov?.email,
+        ov?.displayName,
+        ov?.accountStatus,
+        ov?.error,
+        acc.appId,
+        acc.tenant,
+        acc.proxy || '全局默认',
+        prov,
+        subText,
+      ].join(' ').toLowerCase();
+      return haystack.includes(q);
+    });
+
+    const sorted = [...list];
+    const healthRank = { dead: 0, warn: 1, checking: 2, healthy: 3 };
+    if (accountSort === 'health') {
+      sorted.sort((a, b) => (healthRank[a.healthBucket] ?? 9) - (healthRank[b.healthBucket] ?? 9) || a.index - b.index);
+    } else if (accountSort === 'vms') {
+      sorted.sort((a, b) => b.vmStat.total - a.vmStat.total || b.vmStat.running - a.vmStat.running || a.index - b.index);
+    } else if (accountSort === 'cost') {
+      sorted.sort((a, b) => b.numericCost - a.numericCost || a.index - b.index);
+    } else if (accountSort === 'name') {
+      sorted.sort((a, b) => String(a.account.name || a.account.email || '').localeCompare(String(b.account.name || b.account.email || ''), 'zh-CN'));
+    }
+    return sorted;
+  }, [enrichedAccounts, accountSearch, accountProviderFilter, accountHealthFilter, accountQuotaFilter, accountProxyFilter, accountSort]);
+
+  const selectedAccountObjects = useMemo(
+    () => accounts.filter((a) => selectedAccounts.has(a.id)),
+    [accounts, selectedAccounts]
+  );
+
+  const toggleSelectAllAccounts = () => {
+    const visibleIds = filteredAccounts.map((item) => item.account.id);
+    const allChecked = visibleIds.length > 0 && visibleIds.every((id) => selectedAccounts.has(id));
+    setSelectedAccounts((prev) => {
+      const next = new Set(prev);
+      if (allChecked) visibleIds.forEach((id) => next.delete(id));
+      else visibleIds.forEach((id) => next.add(id));
+      return next;
+    });
+  };
 
   const pageMeta = {
     overview: ['核心工作台 / 全局概览', '全局资源与运行概览'],
@@ -2508,133 +2748,490 @@ function App() {
             </div>
           )}
 
-          {/* Accounts */}
+          {/* Accounts: High-Density Multi-Cloud Table + Compact Card Switcher */}
           {activePage === 'accounts' && (
-            <div className="stack-lg">
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                <div>
-                  <h2 style={{ margin: 0, fontSize: 16 }}>已绑定的云平台账号 ({accounts.length})</h2>
-                  <p style={{ margin: '2px 0 0', fontSize: 13, color: 'var(--text-muted)' }}>点击订阅条目可查看月度账单明细与区域 vCPU 配额</p>
+            <section className="surface-card">
+              <div style={{ padding: 18, borderBottom: '1px solid var(--border-base)' }} className="stack-md">
+                {/* Row 1: Cloud & Health Segmented Filters + Global Actions */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                    <div className="seg-group">
+                      <button type="button" className={`seg-btn ${accountProviderFilter === 'all' ? 'active' : ''}`} onClick={() => setAccountProviderFilter('all')}>
+                        全部云 ({accounts.length})
+                      </button>
+                      <button type="button" className={`seg-btn ${accountProviderFilter === 'azure' ? 'active' : ''}`} onClick={() => setAccountProviderFilter('azure')}>
+                        <ProviderIcon provider="azure" size={14} /> Azure ({azureAccountCount})
+                      </button>
+                      <button type="button" className={`seg-btn ${accountProviderFilter === 'digitalocean' ? 'active' : ''}`} onClick={() => setAccountProviderFilter('digitalocean')}>
+                        <ProviderIcon provider="digitalocean" size={14} /> DO ({doAccountCount})
+                      </button>
+                    </div>
+
+                    <div className="seg-group">
+                      <button type="button" className={`seg-btn ${accountHealthFilter === 'all' ? 'active' : ''}`} onClick={() => setAccountHealthFilter('all')}>
+                        全部状态
+                      </button>
+                      <button type="button" className={`seg-btn ${accountHealthFilter === 'healthy' ? 'active' : ''}`} onClick={() => setAccountHealthFilter('healthy')}>
+                        正常 ({accountHealthCounts.healthy})
+                      </button>
+                      <button type="button" className={`seg-btn ${accountHealthFilter === 'dead' ? 'active' : ''}`} onClick={() => setAccountHealthFilter('dead')}>
+                        已禁用/异常 ({accountHealthCounts.dead})
+                      </button>
+                      {accountHealthCounts.warn > 0 && (
+                        <button type="button" className={`seg-btn ${accountHealthFilter === 'warn' ? 'active' : ''}`} onClick={() => setAccountHealthFilter('warn')}>
+                          告警/无订阅 ({accountHealthCounts.warn})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                    <div className="seg-group" title="切换列表或卡片展示模式">
+                      <button type="button" className={`seg-btn ${accountViewMode === 'list' ? 'active' : ''}`} onClick={() => setAccountViewMode('list')}>
+                        <List size={14} /> 列表
+                      </button>
+                      <button type="button" className={`seg-btn ${accountViewMode === 'cards' ? 'active' : ''}`} onClick={() => setAccountViewMode('cards')}>
+                        <LayoutGrid size={14} /> 卡片
+                      </button>
+                    </div>
+
+                    {accountHealthCounts.dead > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={() => {
+                          const deadIds = enrichedAccounts.filter((i) => i.healthBucket === 'dead').map((i) => i.account.id);
+                          setSelectedAccounts(new Set(deadIds));
+                          setAccountHealthFilter('dead');
+                        }}
+                      >
+                        <CircleAlert size={14} /> 一键选异常号 ({accountHealthCounts.dead})
+                      </button>
+                    )}
+
+                    {azureAccountCount > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        disabled={costBatchBusy}
+                        onClick={() => batchLoadAccountCosts(filteredAccounts.map((i) => i.account))}
+                      >
+                        {costBatchBusy ? <LoaderCircle size={14} className="spin" /> : <DollarSign size={14} />} 批量查账单
+                      </button>
+                    )}
+
+                    <button type="button" className="btn btn-sm btn-secondary" disabled={accountsRefreshing} onClick={() => loadAccounts(true)}>
+                      <RefreshCw size={14} className={accountsRefreshing ? 'spin' : ''} /> 刷新状态
+                    </button>
+                    <button type="button" className="btn btn-sm btn-primary" onClick={() => setModal({ type: 'import' })}>
+                      <Plus size={15} /> 添加账号
+                    </button>
+                  </div>
                 </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" className="btn btn-secondary" onClick={() => loadAccounts(true)}><RefreshCw size={15} /> 刷新连接</button>
-                  <button type="button" className="btn btn-primary" onClick={() => setModal({ type: 'import' })}><Plus size={16} /> 添加账号</button>
+
+                {/* Row 2: Search + Quota Type + Proxy Mode + Sort */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(240px, 2fr) repeat(3, minmax(150px, 1fr))', gap: 10 }}>
+                  <div className="search-box-wrap">
+                    <Search size={15} />
+                    <input
+                      className="input-control"
+                      value={accountSearch}
+                      onChange={(e) => setAccountSearch(e.target.value)}
+                      placeholder="搜索邮箱、备注名、订阅名称、FreeTrial/Students、AppID 或代理…"
+                    />
+                  </div>
+                  <select className="select-control" value={accountQuotaFilter} onChange={(e) => setAccountQuotaFilter(e.target.value)}>
+                    <option value="all">全部订阅 / 额度类型</option>
+                    <option value="students">Azure 学生订阅 (Students)</option>
+                    <option value="freetrial">Azure 免费试用 (FreeTrial)</option>
+                    <option value="payg">Azure 即用即付 (PayAsYouGo)</option>
+                    <option value="do">DigitalOcean 账户</option>
+                  </select>
+                  <select className="select-control" value={accountProxyFilter} onChange={(e) => setAccountProxyFilter(e.target.value)}>
+                    <option value="all">全部代理通道</option>
+                    <option value="custom">仅看独立代理账号</option>
+                    <option value="global">仅看全局默认代理</option>
+                  </select>
+                  <select className="select-control" value={accountSort} onChange={(e) => setAccountSort(e.target.value)}>
+                    <option value="default">排序：按添加顺序</option>
+                    <option value="health">排序：异常 / 禁用优先</option>
+                    <option value="vms">排序：实例数量 (多→少)</option>
+                    <option value="cost">排序：本月消费 (高→低)</option>
+                    <option value="name">排序：账号名称 (A→Z)</option>
+                  </select>
                 </div>
+
+                {/* Row 3: Batch Selection Toolbar */}
+                {selectedAccounts.size > 0 && (
+                  <div style={{ padding: '10px 14px', borderRadius: 10, background: 'var(--accent-subtle)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <strong style={{ fontSize: 13, color: 'var(--accent)' }}>已选 {selectedAccounts.size} 个云账号</strong>
+                      <button type="button" className="text-link" style={{ fontSize: 12 }} onClick={() => setSelectedAccounts(new Set())}>取消选择</button>
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        disabled={costBatchBusy}
+                        onClick={() => batchLoadAccountCosts(selectedAccountObjects)}
+                      >
+                        <DollarSign size={14} /> 查选中消费
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => setModal({ type: 'batchAccountProxy', targets: selectedAccountObjects })}
+                      >
+                        <Globe2 size={14} /> 批量设代理
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={() => setModal({ type: 'confirmBatchRemoveAccounts', targets: selectedAccountObjects })}
+                      >
+                        <Trash2 size={14} /> 批量移除 ({selectedAccounts.size})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              <div className="two-col-grid">
-                {accounts.map((account) => {
-                  const overview = accountOverviews[account.id];
-                  const isDoAcc = account.provider === 'digitalocean';
-                  const accountVms = vms.filter((v) => v.accountId === account.id);
-                  const connected = overview?.status === 'connected';
-                  const isDangerAcc = overview?.status === 'disabled' || overview?.status === 'error' || overview?.status === 'locked';
-                  const accountCost = accountCosts[account.id];
-                  return (
-                    <article className="surface-card" key={account.id} style={{ padding: 20, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 16 }}>
-                      <div className="stack-md">
-                        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
-                          <div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                              <ProviderBadge provider={account.provider} />
-                              <h3 style={{ margin: 0, fontSize: 16 }}>{overview?.email || account.email || account.name}</h3>
-                            </div>
-                            <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-                              {overview?.displayName || account.name} · {isDoAcc ? `UUID ${account.appId.slice(0, 8)}…` : `AppID ${account.appId.slice(0, 8)}…`}
-                            </div>
-                          </div>
-                          <span className={`badge ${!overview ? 'badge-stopped' : (connected ? 'badge-running' : (isDangerAcc ? 'badge-danger' : 'badge-warn'))}`}>
-                            <span className="badge-dot" />{overview ? (overview.accountStatus || (connected ? '状态正常' : '状态异常')) : '检查中'}
-                          </span>
-                        </div>
+              {/* Empty State */}
+              {accounts.length === 0 ? (
+                <div style={{ padding: 52, textAlign: 'center', color: 'var(--text-muted)' }}>
+                  <p style={{ margin: '0 0 14px', fontSize: 14 }}>暂未绑定任何云平台账号，支持批量导入多个 Azure 服务主体或 DigitalOcean Token</p>
+                  <button type="button" className="btn btn-primary" onClick={() => setModal({ type: 'import' })}><Plus size={16} /> 立即导入账号</button>
+                </div>
+              ) : filteredAccounts.length === 0 ? (
+                <div style={{ padding: 48, textAlign: 'center', color: 'var(--text-muted)' }}>
+                  没有符合当前筛选条件的账号（共绑定 {accounts.length} 个账号）
+                </div>
+              ) : accountViewMode === 'list' ? (
+                /* Primary Mode: High-Density Table View */
+                <div className="table-scroll">
+                  <table className="fleet-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: 42 }}>
+                          <button
+                            type="button"
+                            className={`custom-check ${filteredAccounts.length > 0 && filteredAccounts.every((i) => selectedAccounts.has(i.account.id)) ? 'checked' : ''}`}
+                            onClick={toggleSelectAllAccounts}
+                          >
+                            {filteredAccounts.length > 0 && filteredAccounts.every((i) => selectedAccounts.has(i.account.id)) ? '✓' : ''}
+                          </button>
+                        </th>
+                        <th>账号 / 备注与标识</th>
+                        <th>状态</th>
+                        <th>订阅与配额明细 (点击查配额/账单)</th>
+                        <th>实例数</th>
+                        <th>本月消费</th>
+                        <th>代理通道</th>
+                        <th style={{ textAlign: 'right' }}>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredAccounts.map(({ account, overview, isDoAcc, vmStat, subs }) => {
+                        const connected = overview?.status === 'connected';
+                        const isDangerAcc = overview?.status === 'disabled' || overview?.status === 'error' || overview?.status === 'locked';
+                        const accountCost = accountCosts[account.id];
+                        const primaryTitle = account.name || overview?.email || account.email;
+                        const secondaryEmail = (overview?.email || account.email) && (overview?.email || account.email) !== primaryTitle
+                          ? (overview?.email || account.email)
+                          : null;
+                        const shortQuotaLabel = (q) => {
+                          if (!q) return '';
+                          const low = q.toLowerCase();
+                          if (low.includes('student')) return 'Students';
+                          if (low.includes('freetrial')) return 'FreeTrial';
+                          if (low.includes('payasyougo')) return 'PayAsYouGo';
+                          return q.split('_')[0];
+                        };
+                        const shortProxy = account.proxy
+                          ? account.proxy.replace(/^socks5h?:\/\/([^@]*@)?/i, '')
+                          : '全局默认';
 
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)' }}>
-                          <div>
-                            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{isDoAcc ? 'Droplet 限额' : '订阅数'}</div>
-                            <strong style={{ fontSize: 17 }}>{isDoAcc ? `${overview?.dropletCount ?? accountVms.length}/${overview?.dropletLimit ?? '—'}` : (overview?.subscriptionCount ?? '—')}</strong>
-                          </div>
-                          <div><div style={{ fontSize: 12, color: 'var(--text-muted)' }}>当前实例</div><strong style={{ fontSize: 17 }}>{accountVms.length}</strong></div>
-                          <div>
-                            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>本月消费</div>
-                            {isDoAcc && overview?.monthToDateUsage != null ? (
-                              <div>
-                                <strong style={{ fontSize: 14, color: 'var(--accent)' }}>${Number(overview.monthToDateUsage).toFixed(2)}</strong>
-                                {overview.accountBalance != null && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>账单余额 ${Number(overview.accountBalance).toFixed(2)}</div>}
-                              </div>
-                            ) : accountCost && !accountCost.loading && !accountCost.error ? (
-                              <strong style={{ fontSize: 14, color: 'var(--accent)' }}>
-                                {new Intl.NumberFormat('zh-CN', { style: 'currency', currency: accountCost.currency, maximumFractionDigits: 2 }).format(accountCost.actual)}
-                              </strong>
-                            ) : (
-                              <button type="button" className="text-link" style={{ fontSize: 12 }} onClick={() => loadAccountCost(account)}>
-                                {accountCost?.loading ? '查询中…' : '点击查询'}
+                        return (
+                          <tr key={account.id}>
+                            <td>
+                              <button
+                                type="button"
+                                className={`custom-check ${selectedAccounts.has(account.id) ? 'checked' : ''}`}
+                                onClick={() => setSelectedAccounts((old) => {
+                                  const next = new Set(old);
+                                  next.has(account.id) ? next.delete(account.id) : next.add(account.id);
+                                  return next;
+                                })}
+                              >
+                                {selectedAccounts.has(account.id) ? '✓' : ''}
                               </button>
-                            )}
-                          </div>
-                        </div>
+                            </td>
 
-                        {overview?.error && <div style={{ fontSize: 12, color: 'var(--danger-text)' }}><CircleAlert size={14} /> {overview.error}</div>}
-
-                        {overview?.subscriptions?.length > 0 ? (
-                          <div className="stack-md" style={{ gap: 8 }}>
-                            {overview.subscriptions.map((sub) => {
-                              const subEnabled = !sub.state || sub.state === 'Enabled' || sub.state === 'active';
-                              const subWarn = sub.state === 'Warned' || sub.state === 'warning';
-                              const subBadgeCls = subEnabled ? 'badge-running' : (subWarn ? 'badge-warn' : 'badge-danger');
-                              const subStateText = sub.state === 'Disabled'
-                                ? '已禁用'
-                                : sub.state === 'PastDue'
-                                  ? '已欠费'
-                                  : sub.state === 'Warned'
-                                    ? '即将停用'
-                                    : (subEnabled ? '可用' : sub.state);
-                              return (
-                                <button
-                                  key={sub.id}
-                                  type="button"
-                                  onClick={() => { setSubscriptionContext({ account: { ...account, ...overview }, subscription: sub }); setActivePage('subscriptionDetail'); }}
-                                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface)', border: `1px solid ${subEnabled ? 'var(--border-base)' : 'var(--danger-border)'}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, textAlign: 'left' }}
-                                >
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                                    <ProviderIcon provider={account.provider} size={16} />
-                                    <div style={{ minWidth: 0 }}>
-                                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                                        <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>{sub.name}</span>
-                                        {!isDoAcc && sub.state && (
-                                          <span className={`badge ${subBadgeCls}`} style={{ padding: '1px 7px', fontSize: 11 }}>{subStateText}</span>
-                                        )}
-                                      </div>
-                                      <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                                        {sub.quotaId || 'Subscription'}{!subEnabled && sub.state ? ` · State: ${sub.state}` : ''}
-                                      </div>
-                                    </div>
+                            <td style={{ minWidth: 210 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                                <ProviderBadge provider={account.provider} />
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ fontWeight: 600, fontSize: 13.5, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 230 }} title={primaryTitle}>
+                                    {primaryTitle}
                                   </div>
-                                  <ChevronRight size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : overview && !overview.error && !isDoAcc ? (
-                          <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--warn-bg)', border: '1px solid var(--warn-border)', color: 'var(--warn-text)', fontSize: 12 }}>
-                            该服务主体当前未关联任何可见的 Azure 订阅（账号尚未开通订阅，或创建服务主体时未授予订阅级 RBAC 权限）。
-                          </div>
-                        ) : null}
-                      </div>
+                                  <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                                    {secondaryEmail && <span>{secondaryEmail} ·</span>}
+                                    <span>{isDoAcc ? `UUID ${account.appId.slice(0, 8)}…` : `AppID ${account.appId.slice(0, 8)}…`}</span>
+                                    <button
+                                      type="button"
+                                      className="icon-btn-ghost"
+                                      style={{ width: 20, height: 20 }}
+                                      title={isDoAcc ? '复制 UUID' : '复制 App ID'}
+                                      onClick={() => { copyToClipboard(account.appId); setToast({ type: 'success', message: `已复制 ${account.appId}` }); }}
+                                    >
+                                      <Copy size={12} />
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
 
-                      <div style={{ paddingTop: 12, borderTop: '1px solid var(--border-base)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>代理：{account.proxy || '全局默认'}</span>
-                        <div style={{ display: 'flex', gap: 6 }}>
-                          <button type="button" className="btn btn-sm btn-secondary" onClick={() => setModal({ type: 'profile', account })}><Mail size={14} /> 邮箱</button>
-                          <button type="button" className="btn btn-sm btn-secondary" onClick={() => setModal({ type: 'proxy', account })}><Settings size={14} /> 代理</button>
-                          <button type="button" className="icon-btn-ghost" title="复制 App ID" onClick={() => { copyToClipboard(account.appId); setToast({ type: 'success', message: '已复制 App ID' }); }}><Copy size={15} /></button>
-                          <button type="button" className="icon-btn-ghost" style={{ color: 'var(--danger-text)' }} title="移除账号" onClick={() => setModal({ type: 'confirmRemoveAccount', account })}><Trash2 size={15} /></button>
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              <span className={`badge ${!overview ? 'badge-stopped' : (connected ? 'badge-running' : (isDangerAcc ? 'badge-danger' : 'badge-warn'))}`}>
+                                <span className="badge-dot" />
+                                {overview ? (overview.accountStatus || (connected ? '状态正常' : '状态异常')) : '检查中…'}
+                              </span>
+                              {overview?.error && (
+                                <div style={{ fontSize: 11, color: 'var(--danger-text)', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 3 }} title={overview.error}>
+                                  {overview.error}
+                                </div>
+                              )}
+                            </td>
+
+                            <td style={{ minWidth: 240 }}>
+                              {subs.length > 0 ? (
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                                  {subs.map((sub) => {
+                                    const subEnabled = !sub.state || sub.state === 'Enabled' || sub.state === 'active';
+                                    const subStateLabel = sub.state === 'Disabled'
+                                      ? '已禁用'
+                                      : sub.state === 'PastDue'
+                                        ? '欠费'
+                                        : sub.state === 'Warned'
+                                          ? '告警'
+                                          : '';
+                                    const qTag = !isDoAcc ? shortQuotaLabel(sub.quotaId) : '';
+                                    return (
+                                      <button
+                                        key={sub.id}
+                                        type="button"
+                                        className={`sub-pill ${!subEnabled ? 'sub-disabled' : ''}`}
+                                        title={`点击查看「${sub.name}」配额水位与账单详情`}
+                                        onClick={() => { setSubscriptionContext({ account: { ...account, ...overview }, subscription: sub }); setActivePage('subscriptionDetail'); }}
+                                      >
+                                        <span className="sub-pill-name">
+                                          {isDoAcc ? `Droplet 配额 ${overview?.dropletCount ?? vmStat.total}/${overview?.dropletLimit ?? '—'} 台` : sub.name}
+                                        </span>
+                                        {qTag && <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>· {qTag}</span>}
+                                        {subStateLabel && <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--danger-text)' }}>[{subStateLabel}]</span>}
+                                        <ChevronRight size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              ) : overview && !overview.error && !isDoAcc ? (
+                                <span style={{ fontSize: 12, color: 'var(--warn-text)' }}>未分配任何订阅权限</span>
+                              ) : (
+                                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>—</span>
+                              )}
+                            </td>
+
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              {vmStat.total > 0 ? (
+                                <button
+                                  type="button"
+                                  className="vm-jump-pill tabular"
+                                  title="点击跳转查看该账号名下的虚拟机实例"
+                                  onClick={() => {
+                                    setAccountFilter(account.id);
+                                    setProviderFilter('all');
+                                    setStatusFilter('all');
+                                    setRegionFilter('all');
+                                    selectPage('vms');
+                                  }}
+                                >
+                                  <span>{vmStat.running}/{vmStat.total} 台</span>
+                                  <ChevronRight size={13} />
+                                </button>
+                              ) : (
+                                <span className="tabular" style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>0 台</span>
+                              )}
+                            </td>
+
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              {isDoAcc && overview?.monthToDateUsage != null ? (
+                                <div>
+                                  <strong className="tabular" style={{ fontSize: 13.5, color: 'var(--accent)' }}>${Number(overview.monthToDateUsage).toFixed(2)}</strong>
+                                  {overview.accountBalance != null && (
+                                    <div className="tabular" style={{ fontSize: 11, color: 'var(--text-muted)' }}>余额 ${Number(overview.accountBalance).toFixed(2)}</div>
+                                  )}
+                                </div>
+                              ) : accountCost && !accountCost.loading && !accountCost.error ? (
+                                <div>
+                                  <strong className="tabular" style={{ fontSize: 13.5, color: 'var(--accent)' }}>
+                                    {new Intl.NumberFormat('zh-CN', { style: 'currency', currency: accountCost.currency || 'USD', maximumFractionDigits: 2 }).format(accountCost.actual)}
+                                  </strong>
+                                  {accountCost.estimated > 0 && (
+                                    <div className="tabular" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                                      预估 {new Intl.NumberFormat('zh-CN', { style: 'currency', currency: accountCost.currency || 'USD', maximumFractionDigits: 0 }).format(accountCost.estimated)}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : isDangerAcc ? (
+                                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>—</span>
+                              ) : (
+                                <button type="button" className="text-link" style={{ fontSize: 12 }} onClick={() => loadAccountCost(account)}>
+                                  {accountCost?.loading ? '查询中…' : '查账单'}
+                                </button>
+                              )}
+                            </td>
+
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              <button
+                                type="button"
+                                className={`proxy-pill mono ${account.proxy ? 'custom' : ''}`}
+                                title={account.proxy ? `独立代理: ${account.proxy} (点击修改)` : '当前使用全局默认代理 (点击单独指定)'}
+                                onClick={() => setModal({ type: 'proxy', account })}
+                              >
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{shortProxy}</span>
+                              </button>
+                            </td>
+
+                            <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4 }}>
+                                {subs[0] && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-secondary"
+                                    onClick={() => { setSubscriptionContext({ account: { ...account, ...overview }, subscription: subs[0] }); setActivePage('subscriptionDetail'); }}
+                                  >
+                                    配额
+                                  </button>
+                                )}
+                                <button type="button" className="icon-btn-ghost" title="编辑备注与邮箱" onClick={() => setModal({ type: 'profile', account })}><Mail size={15} /></button>
+                                <button type="button" className="icon-btn-ghost" title="配置账号独立代理" onClick={() => setModal({ type: 'proxy', account })}><Settings size={15} /></button>
+                                <button type="button" className="icon-btn-ghost" style={{ color: 'var(--danger-text)' }} title="移除账号" onClick={() => setModal({ type: 'confirmRemoveAccount', account })}><Trash2 size={15} /></button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                /* Secondary Mode: Compact 3-Column Card Grid */
+                <div style={{ padding: 18 }} className="accounts-card-grid">
+                  {filteredAccounts.map(({ account, overview, isDoAcc, vmStat, subs }) => {
+                    const connected = overview?.status === 'connected';
+                    const isDangerAcc = overview?.status === 'disabled' || overview?.status === 'error' || overview?.status === 'locked';
+                    const accountCost = accountCosts[account.id];
+                    const checked = selectedAccounts.has(account.id);
+                    return (
+                      <article
+                        className="surface-card"
+                        key={account.id}
+                        style={{ padding: 16, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12, borderColor: checked ? 'var(--accent)' : 'var(--border-base)' }}
+                      >
+                        <div className="stack-md" style={{ gap: 10 }}>
+                          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                              <button
+                                type="button"
+                                className={`custom-check ${checked ? 'checked' : ''}`}
+                                onClick={() => setSelectedAccounts((old) => {
+                                  const next = new Set(old);
+                                  next.has(account.id) ? next.delete(account.id) : next.add(account.id);
+                                  return next;
+                                })}
+                              >
+                                {checked ? '✓' : ''}
+                              </button>
+                              <ProviderBadge provider={account.provider} />
+                              <div style={{ minWidth: 0 }}>
+                                <h3 style={{ margin: 0, fontSize: 14.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {account.name || overview?.email || account.email}
+                                </h3>
+                                <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                  {isDoAcc ? `UUID ${account.appId.slice(0, 8)}…` : `AppID ${account.appId.slice(0, 8)}…`}
+                                </div>
+                              </div>
+                            </div>
+                            <span className={`badge ${!overview ? 'badge-stopped' : (connected ? 'badge-running' : (isDangerAcc ? 'badge-danger' : 'badge-warn'))}`}>
+                              <span className="badge-dot" />{overview ? (overview.accountStatus || (connected ? '状态正常' : '状态异常')) : '检查中'}
+                            </span>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, padding: '9px 11px', borderRadius: 9, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)' }}>
+                            <div>
+                              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{isDoAcc ? 'Droplet 限额' : '订阅数'}</div>
+                              <strong className="tabular" style={{ fontSize: 15 }}>{isDoAcc ? `${overview?.dropletCount ?? vmStat.total}/${overview?.dropletLimit ?? '—'}` : (overview?.subscriptionCount ?? '—')}</strong>
+                            </div>
+                            <div>
+                              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>运行 / 总数</div>
+                              <strong className="tabular" style={{ fontSize: 15 }}>{vmStat.running}/{vmStat.total}</strong>
+                            </div>
+                            <div>
+                              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>本月消费</div>
+                              {isDoAcc && overview?.monthToDateUsage != null ? (
+                                <strong className="tabular" style={{ fontSize: 13.5, color: 'var(--accent)' }}>${Number(overview.monthToDateUsage).toFixed(2)}</strong>
+                              ) : accountCost && !accountCost.loading && !accountCost.error ? (
+                                <strong className="tabular" style={{ fontSize: 13.5, color: 'var(--accent)' }}>
+                                  {new Intl.NumberFormat('zh-CN', { style: 'currency', currency: accountCost.currency || 'USD', maximumFractionDigits: 2 }).format(accountCost.actual)}
+                                </strong>
+                              ) : (
+                                <button type="button" className="text-link" style={{ fontSize: 12 }} onClick={() => loadAccountCost(account)}>
+                                  {accountCost?.loading ? '查询中…' : '点击查询'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {subs.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                              {subs.map((sub) => {
+                                const subEnabled = !sub.state || sub.state === 'Enabled' || sub.state === 'active';
+                                return (
+                                  <button
+                                    key={sub.id}
+                                    type="button"
+                                    className={`sub-pill ${!subEnabled ? 'sub-disabled' : ''}`}
+                                    style={{ width: '100%', justifyContent: 'space-between' }}
+                                    onClick={() => { setSubscriptionContext({ account: { ...account, ...overview }, subscription: sub }); setActivePage('subscriptionDetail'); }}
+                                  >
+                                    <span className="sub-pill-name">{sub.name}</span>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                      {!isDoAcc && sub.state === 'Disabled' && <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--danger-text)' }}>已禁用</span>}
+                                      <ChevronRight size={13} style={{ color: 'var(--accent)' }} />
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            </div>
+
+                        <div style={{ paddingTop: 10, borderTop: '1px solid var(--border-base)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            代理：{account.proxy ? account.proxy.replace(/^socks5h?:\/\/([^@]*@)?/i, '') : '全局默认'}
+                          </span>
+                          <div style={{ display: 'flex', gap: 4 }}>
+                            <button type="button" className="btn btn-sm btn-secondary" onClick={() => setModal({ type: 'profile', account })}>备注</button>
+                            <button type="button" className="btn btn-sm btn-secondary" onClick={() => setModal({ type: 'proxy', account })}>代理</button>
+                            <button type="button" className="icon-btn-ghost" style={{ color: 'var(--danger-text)' }} onClick={() => setModal({ type: 'confirmRemoveAccount', account })}><Trash2 size={15} /></button>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           )}
 
           {activePage === 'subscriptionDetail' && subscriptionContext && (
@@ -3078,6 +3675,33 @@ function App() {
       )}
       {modal?.type === 'proxy' && <ProxySettings account={modal.account} onClose={() => setModal(null)} onDone={loadAccounts} />}
       {modal?.type === 'profile' && <AccountProfile account={modal.account} onClose={() => setModal(null)} onDone={loadAccounts} />}
+      {modal?.type === 'batchAccountProxy' && (
+        <BatchAccountProxyModal
+          targets={modal.targets}
+          onClose={() => setModal(null)}
+          onDone={async (msg) => {
+            await loadAccounts(true);
+            setToast({ type: 'success', message: msg });
+          }}
+        />
+      )}
+      {modal?.type === 'confirmBatchRemoveAccounts' && (
+        <ConfirmModal
+          title={`确认批量移除 ${modal.targets.length} 个云平台账号？`}
+          description={`将从本地 SQLite 加密数据库中一次性移除所选的 ${modal.targets.length} 个账号（如：${modal.targets.slice(0, 3).map((a) => a.name || a.email).join('、')}${modal.targets.length > 3 ? ' 等' : ''}）。云端已有服务器资源不会被销毁。`}
+          confirmLabel={`确认移除 (${modal.targets.length})`}
+          onClose={() => setModal(null)}
+          onConfirm={async () => {
+            const ids = modal.targets.map((a) => a.id);
+            setModal(null);
+            const res = await api('/api/accounts/batch-delete', { method: 'POST', body: JSON.stringify({ ids }) });
+            setSelectedAccounts(new Set());
+            await loadAccounts();
+            await loadVms();
+            setToast({ type: 'success', message: `已批量移除 ${res.removed} 个云账号` });
+          }}
+        />
+      )}
       {modal?.type === 'addNsgRule' && <AddNsgRuleModal vm={modal.vm} nsgId={modal.nsgId} onClose={() => setModal(null)} onSaved={async () => { await refreshCurrentVmDetail(); setToast({ type: 'success', message: 'NSG 端口规则已生效' }); }} />}
       {modal?.type === 'confirmDeleteVms' && (
         <DeleteVmModal
@@ -3115,7 +3739,7 @@ function App() {
           onConfirm={async () => {
             setModal(null);
             await api('/api/cache', { method: 'DELETE' });
-            try { localStorage.removeItem('azure-fleet-vms-snap'); localStorage.removeItem('azure-fleet-accounts-snap'); } catch {}
+            try { localStorage.removeItem('azure-fleet-vms-snap'); localStorage.removeItem('azure-fleet-accounts-snap'); localStorage.removeItem('azure-fleet-overviews-snap'); } catch {}
             await loadCacheInfo();
             setToast({ type: 'success', message: '本地资源缓存已清空' });
           }}
