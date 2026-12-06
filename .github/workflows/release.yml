@@ -117,7 +117,10 @@ jobs:
           } elseif ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') {
             # 主分支收到代码更新且当前 package.json 版本尚未发版时，自动创建 Release
             gh release view "$tag" --repo "$env:GITHUB_REPOSITORY" *> $null
-            if ($LASTEXITCODE -ne 0) {
+            $releaseExists = ($LASTEXITCODE -eq 0)
+            # gh 返回非 0 表示 Release 不存在；重置退出码，避免 Actions 把本步骤判为失败
+            $global:LASTEXITCODE = 0
+            if (-not $releaseExists) {
               $shouldRelease = "true"
             } else {
               Write-Host "Release $tag 已存在，跳过自动覆盖发版（如需重发请修改 package.json version 或手动触发 workflow_dispatch）。"
