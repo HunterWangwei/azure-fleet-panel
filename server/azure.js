@@ -493,7 +493,7 @@ export async function getSubscriptionAiTier(account, subscription, force = false
   const cacheKey = `ai-tier:${subId}`;
   if (!force) {
     const cached = cacheGet(cacheKey);
-    if (cached !== undefined) return cached;
+    if (cached != null) return cached;
   }
 
   const token = await getToken(account);
