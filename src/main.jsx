@@ -60,11 +60,30 @@ const doImages = [
   { id: 'almalinux-9-x64', label: 'AlmaLinux 9 (x64)' },
 ];
 
-function ProviderBadge({ provider }) {
+function ProviderIcon({ provider, size = 15, className = '' }) {
   const isDo = provider === 'digitalocean';
   return (
-    <span className={`badge ${isDo ? 'badge-do' : 'badge-info'}`} style={{ padding: '1px 7px', fontSize: 11 }}>
-      {isDo ? 'DO' : 'Azure'}
+    <img
+      src={isDo ? '/icons/digitalocean.ico' : '/icons/azure.ico'}
+      width={size}
+      height={size}
+      alt={isDo ? 'DigitalOcean' : 'Microsoft Azure'}
+      className={`provider-ico ${className}`.trim()}
+      draggable="false"
+    />
+  );
+}
+
+function ProviderBadge({ provider, showLabel = false, size = 15 }) {
+  const isDo = provider === 'digitalocean';
+  const label = isDo ? 'DigitalOcean' : 'Azure';
+  return (
+    <span
+      className={`provider-chip ${isDo ? 'provider-do' : 'provider-azure'} ${showLabel ? 'with-label' : ''}`.trim()}
+      title={isDo ? 'DigitalOcean' : 'Microsoft Azure'}
+    >
+      <ProviderIcon provider={provider} size={size} />
+      {showLabel && <span>{label}</span>}
     </span>
   );
 }
@@ -275,11 +294,13 @@ function DeleteVmModal({ targets, onClose, onConfirm }) {
   return (
     <Modal title={`确认删除 ${targets.length} 台虚拟机实例？`} eyebrow="DESTRUCTIVE ACTION" onClose={onClose}>
       <div className="modal-body stack-md">
-        <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>即将从 Azure 永久销毁以下实例：</p>
+        <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>即将从对应云平台永久销毁以下实例：</p>
         <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)', maxHeight: 140, overflowY: 'auto' }}>
           {targets.map((t) => (
-            <div key={t.id} className="mono" style={{ fontSize: 12, padding: '3px 0', color: 'var(--text-primary)' }}>
-              • {t.name} <span style={{ color: 'var(--text-muted)' }}>({t.publicIp || t.privateIp || t.location})</span>
+            <div key={t.id} className="mono" style={{ fontSize: 12, padding: '4px 0', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 7 }}>
+              <ProviderIcon provider={t.provider} size={14} />
+              <span>{t.name}</span>
+              <span style={{ color: 'var(--text-muted)' }}>({t.publicIp || t.privateIp || t.location})</span>
             </div>
           ))}
         </div>
@@ -449,10 +470,10 @@ function ImportAccounts({ onClose, onDone }) {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           <div className="seg-group">
             <button type="button" className={`seg-btn ${providerTab === 'azure' ? 'active' : ''}`} onClick={() => { setProviderTab('azure'); setError(''); }}>
-              Azure 服务主体
+              <ProviderIcon provider="azure" size={14} /> Azure 服务主体
             </button>
             <button type="button" className={`seg-btn ${providerTab === 'digitalocean' ? 'active' : ''}`} onClick={() => { setProviderTab('digitalocean'); setError(''); }}>
-              DigitalOcean API Token
+              <ProviderIcon provider="digitalocean" size={14} /> DigitalOcean API Token
             </button>
           </div>
           <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>SQLite + AES-256 加密存储</span>
@@ -776,11 +797,24 @@ function CreateVm({ accounts, sshKeys, onOpenGenerateKey, onClose, onDone }) {
   };
 
   return (
-    <Modal title={isDo ? '创建 DigitalOcean Droplet 实例' : '创建 Azure 虚拟机实例'} eyebrow={isDo ? 'DIGITALOCEAN DROPLET' : 'AZURE COMPUTE'} onClose={onClose} wide>
+    <Modal
+      title={(
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          <ProviderIcon provider={isDo ? 'digitalocean' : 'azure'} size={18} />
+          <span>{isDo ? '创建 DigitalOcean Droplet 实例' : '创建 Azure 虚拟机实例'}</span>
+        </span>
+      )}
+      eyebrow={isDo ? 'DIGITALOCEAN DROPLET' : 'AZURE COMPUTE'}
+      onClose={onClose}
+      wide
+    >
       <form onSubmit={submit}>
         <div className="modal-body form-grid">
           <div>
-            <label className="field-label">目标云账号 (支持 Azure 与 DigitalOcean)</label>
+            <label className="field-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <ProviderIcon provider={isDo ? 'digitalocean' : 'azure'} size={14} />
+              <span>目标云账号 (支持 Azure 与 DigitalOcean)</span>
+            </label>
             <select className="select-control" value={form.accountId} onChange={handleAccountChange}>
               {accounts.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -1279,7 +1313,7 @@ function SubscriptionPage({ context, onBack }) {
         <>
           <div className="surface-card" style={{ padding: 22, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-              <div className="kpi-icon sky"><Layers3 size={22} /></div>
+              <div className="provider-hero-tile"><ProviderIcon provider={context.account?.provider} size={24} /></div>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <h2 style={{ margin: 0, fontSize: 19 }}>{detail.name}</h2>
@@ -1811,12 +1845,16 @@ function App() {
   const regionDistribution = (() => {
     const map = {};
     vms.forEach((vm) => {
-      if (!map[vm.location]) map[vm.location] = { total: 0, running: 0 };
+      const prov = vm.provider || 'azure';
+      if (!map[vm.location]) map[vm.location] = { total: 0, running: 0, provider: prov };
       map[vm.location].total += 1;
       if (vm.powerState === 'running') map[vm.location].running += 1;
     });
     return Object.entries(map).sort((a, b) => b[1].total - a[1].total);
   })();
+
+  const azureAccountCount = accounts.filter((a) => (a.provider || 'azure') !== 'digitalocean').length;
+  const doAccountCount = accounts.filter((a) => a.provider === 'digitalocean').length;
 
   const pageMeta = {
     overview: ['核心工作台 / 全局概览', '全局资源与运行概览'],
@@ -1836,7 +1874,12 @@ function App() {
           <div className="brand-logo"><Cloud size={20} /></div>
           <div>
             <div className="brand-title">Azure Fleet</div>
-            <div className="brand-sub">Azure · DO 双云开机面板</div>
+            <div className="brand-sub" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <ProviderIcon provider="azure" size={12} />
+              <span>·</span>
+              <ProviderIcon provider="digitalocean" size={12} />
+              <span>双云开机面板</span>
+            </div>
           </div>
         </div>
 
@@ -1936,11 +1979,18 @@ function App() {
 
                 <div className="surface-card kpi-card">
                   <div className="kpi-top">
-                    <div><div className="kpi-label">已绑定云账号 (AZ / DO)</div><div className="kpi-value tabular">{accounts.length}</div></div>
-                    <div className="kpi-icon violet"><ShieldCheck size={20} /></div>
+                    <div><div className="kpi-label">已绑定云账号</div><div className="kpi-value tabular">{accounts.length}</div></div>
+                    <div className="dual-cloud-stack" title="Microsoft Azure & DigitalOcean">
+                      <span className="stack-circle"><ProviderIcon provider="azure" size={16} /></span>
+                      <span className="stack-circle"><ProviderIcon provider="digitalocean" size={16} /></span>
+                    </div>
                   </div>
                   <div className="kpi-foot">
-                    <span>{sshKeys.length} 把 SSH 公钥已存</span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><ProviderIcon provider="azure" size={13} />{azureAccountCount}</span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><ProviderIcon provider="digitalocean" size={13} />{doAccountCount}</span>
+                      <span>· {sshKeys.length} 把密钥</span>
+                    </span>
                     <button type="button" className="text-link" onClick={() => selectPage('accounts')}>管理账号 →</button>
                   </div>
                 </div>
@@ -2029,8 +2079,11 @@ function App() {
                           onClick={() => { setRegionFilter(loc); selectPage('vms'); }}
                           style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)', textAlign: 'left' }}
                         >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 6 }}>
-                            <strong style={{ color: 'var(--text-primary)' }}>{loc}</strong>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13, marginBottom: 6 }}>
+                            <strong style={{ color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                              <ProviderIcon provider={info.provider} size={14} />
+                              <span>{loc}</span>
+                            </strong>
                             <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>{info.running} 运行中 / 共 {info.total} 台</span>
                           </div>
                           <div className="meter-track"><div className="meter-fill" style={{ width: `${Math.max(6, pct)}%`, background: 'var(--accent)' }} /></div>
@@ -2051,8 +2104,12 @@ function App() {
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                     <div className="seg-group">
                       <button type="button" className={`seg-btn ${providerFilter === 'all' ? 'active' : ''}`} onClick={() => setProviderFilter('all')}>全部云 ({vms.length})</button>
-                      <button type="button" className={`seg-btn ${providerFilter === 'azure' ? 'active' : ''}`} onClick={() => setProviderFilter('azure')}>Azure ({vms.filter((v) => (v.provider || 'azure') === 'azure').length})</button>
-                      <button type="button" className={`seg-btn ${providerFilter === 'digitalocean' ? 'active' : ''}`} onClick={() => setProviderFilter('digitalocean')}>DigitalOcean ({vms.filter((v) => v.provider === 'digitalocean').length})</button>
+                      <button type="button" className={`seg-btn ${providerFilter === 'azure' ? 'active' : ''}`} onClick={() => setProviderFilter('azure')}>
+                        <ProviderIcon provider="azure" size={14} /> Azure ({vms.filter((v) => (v.provider || 'azure') === 'azure').length})
+                      </button>
+                      <button type="button" className={`seg-btn ${providerFilter === 'digitalocean' ? 'active' : ''}`} onClick={() => setProviderFilter('digitalocean')}>
+                        <ProviderIcon provider="digitalocean" size={14} /> DigitalOcean ({vms.filter((v) => v.provider === 'digitalocean').length})
+                      </button>
                     </div>
                     <div className="seg-group">
                       <button type="button" className={`seg-btn ${statusFilter === 'all' ? 'active' : ''}`} onClick={() => setStatusFilter('all')}>全部状态</button>
@@ -2131,9 +2188,11 @@ function App() {
                           </td>
                           <td>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                              <div className="kpi-icon sky" style={{ width: 34, height: 34 }}>{vm.os === 'Windows' ? <Monitor size={16} /> : <Server size={16} />}</div>
+                              <div className="kpi-icon" style={{ width: 34, height: 34, background: 'var(--bg-subtle)', border: '1px solid var(--border-base)', color: 'var(--text-secondary)' }} title={vm.os === 'Windows' ? 'Windows 实例' : 'Linux 实例'}>
+                                {vm.os === 'Windows' ? <Monitor size={16} /> : <Terminal size={16} />}
+                              </div>
                               <div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
                                   <ProviderBadge provider={vm.provider} /><button type="button" className="text-link" style={{ color: 'var(--text-primary)', fontWeight: 600, fontSize: 14 }} onClick={() => openVmDetail(vm)}>{vm.name}</button>
                                   {vm.priority === 'Spot' && <span className="badge badge-info">Spot</span>}
                                 </div>
@@ -2206,10 +2265,10 @@ function App() {
                 <>
                   <div className="surface-card" style={{ padding: 22, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-                      <div className="kpi-icon sky"><Server size={22} /></div>
+                      <div className="provider-hero-tile"><ProviderIcon provider={vmDetail.provider} size={24} /></div>
                       <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <ProviderBadge provider={vmDetail.provider} /><h2 style={{ margin: 0, fontSize: 20 }}>{vmDetail.name}</h2>
+                          <ProviderBadge provider={vmDetail.provider} showLabel /><h2 style={{ margin: 0, fontSize: 20 }}>{vmDetail.name}</h2>
                           <span className={`badge ${(stateMeta[vmDetail.powerState] || stateMeta.unknown).cls}`}>
                             <span className="badge-dot" />{(stateMeta[vmDetail.powerState] || stateMeta.unknown).label}
                           </span>
@@ -2250,7 +2309,7 @@ function App() {
                   <div className="two-col-grid">
                     <section className="surface-card" style={{ padding: 20 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                        <h3 style={{ margin: 0, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}><Activity size={17} /> 本月公网流量监控 (Azure Monitor)</h3>
+                        <h3 style={{ margin: 0, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}><Activity size={17} /> {vmDetail.provider === 'digitalocean' ? '本月公网流量监控 (DO Monitoring)' : '本月公网流量监控 (Azure Monitor)'}</h3>
                         <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>入站 {vmMetrics?.inboundGb ?? 0} GB</span>
                       </div>
                       {vmMetrics ? (
@@ -2361,7 +2420,7 @@ function App() {
                         <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-base)', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
                           <div>
                             <h3 style={{ margin: 0, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}>
-                              <ShieldCheck size={17} /> 网络安全组 (NSG) 端口规则 {nsg ? `· ${nsg.name}` : '· 未绑定 (添加规则时自动创建绑定)'}
+                              <ShieldCheck size={17} /> {vmDetail.provider === 'digitalocean' ? '云防火墙 (Cloud Firewall) 端口规则' : '网络安全组 (NSG) 端口规则'} {nsg ? `· ${nsg.name}` : '· 未绑定 (添加规则时自动创建绑定)'}
                             </h3>
                           </div>
                           <button type="button" className="btn btn-sm btn-primary" onClick={() => setModal({ type: 'addNsgRule', vm: vmDetail, nsgId: nsg?.id })}>
@@ -2511,9 +2570,12 @@ function App() {
                                 onClick={() => { setSubscriptionContext({ account: { ...account, ...overview }, subscription: sub }); setActivePage('subscriptionDetail'); }}
                                 style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface)', border: '1px solid var(--border-base)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', textAlign: 'left' }}
                               >
-                                <div>
-                                  <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>{sub.name}</div>
-                                  <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>{sub.quotaId || 'Subscription'}</div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                  <ProviderIcon provider={account.provider} size={16} />
+                                  <div>
+                                    <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>{sub.name}</div>
+                                    <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>{sub.quotaId || 'Subscription'}</div>
+                                  </div>
                                 </div>
                                 <ChevronRight size={16} style={{ color: 'var(--accent)' }} />
                               </button>
@@ -2994,8 +3056,8 @@ function App() {
       )}
       {modal?.type === 'confirmRemoveAccount' && (
         <ConfirmModal
-          title="从面板移除此服务主体？"
-          description={`将从本地 SQLite 加密数据库中移除账号 ${modal.account.email || modal.account.name}。Azure 云端资源不会被删除。`}
+          title={modal.account.provider === 'digitalocean' ? '从面板移除此 DigitalOcean 账号？' : '从面板移除此 Azure 服务主体？'}
+          description={`将从本地 SQLite 加密数据库中移除账号 ${modal.account.email || modal.account.name}。云端已有实例资源不会被删除。`}
           confirmLabel="确认移除"
           onClose={() => setModal(null)}
           onConfirm={async () => {
