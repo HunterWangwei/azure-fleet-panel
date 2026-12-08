@@ -1,5 +1,13 @@
 # Changelog
 
+## v4.2.3
+
+- **修复 DigitalOcean 创建 Droplet 实例时「开始创建」按钮无法点击及区域列表串台的问题**：
+  - 修复创建实例弹窗拉取账号订阅/配额列表时仅按 Azure 状态（`Enabled` / `Warned`）过滤，导致 DigitalOcean 正常账号返回的 `active`（及 `warning`）状态被误判为空并将 `subscriptionId` 清空，进而导致「开始创建」按钮一直处于禁用状态的问题。
+  - 为创建弹窗的订阅、部署区域能力预检、区域规格查询增加异步请求序号与切号竞态丢弃保护，并补充 DigitalOcean 机房兜底列表（`doRegions`），解决从 Azure 账号切换到 DigitalOcean 账号时区域下拉框被后返回的旧请求覆盖为 `East Asia · 香港` 等 Azure 区域的问题。
+  - 转义主机名输入框 `pattern` 属性中的连字符（`\-`），消除现代 Chromium 浏览器在 HTML5 正则 `/v` 模式下的控制台报错并恢复原生主机名格式校验。
+  - 修复 Windows 打包脚本 `build/build-win.ps1` 在中文 Windows PowerShell 5.1 下读取 `package.json` 缺少 `-Encoding UTF8` 导致 `ConvertFrom-Json` 编码报错的问题。
+
 ## v4.2.2
 
 - **新增 Azure AI 配额等级（`Tier 0` / `Tier 1`+）自动识别与标签展示**：

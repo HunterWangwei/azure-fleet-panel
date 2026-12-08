@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Activity, ArrowLeft, BarChart3, Bell, Check, ChevronRight, CircleAlert, Cloud,
@@ -34,6 +34,7 @@ const stateMeta = {
 };
 
 const regions = ['eastasia', 'southeastasia', 'japaneast', 'japanwest', 'koreacentral', 'australiaeast', 'eastus', 'eastus2', 'westus2', 'westus3', 'centralus', 'uksouth', 'westeurope', 'northeurope'];
+const doRegions = ['sgp1', 'sfo3', 'nyc3', 'nyc1', 'ams3', 'fra1', 'lon1', 'tor1', 'blr1', 'syd1', 'atl1', 'sfo2', 'nyc2', 'ams2'];
 const sizeCatalog = [
   { id: 'Standard_B1s', desc: '1 vCPU · 1 GB (x64)' },
   { id: 'Standard_B1ms', desc: '1 vCPU · 2 GB (x64)' },
@@ -597,39 +598,68 @@ function CreateVm({ accounts, sshKeys, onOpenGenerateKey, onClose, onDone }) {
 
   const selectedAccount = accounts.find((a) => a.id === form.accountId) || firstAcc;
   const isDo = selectedAccount?.provider === 'digitalocean';
+  const regionReqSeqRef = useRef(0);
+  const skuReqSeqRef = useRef(0);
 
   useEffect(() => {
     if (!form.accountId) return;
+    let cancelled = false;
+    const reqAccountId = form.accountId;
+    const targetAcc = accounts.find((a) => a.id === reqAccountId);
+    const targetIsDo = targetAcc?.provider === 'digitalocean';
+    setError('');
     setSubscriptions([]);
-    api(`/api/accounts/${form.accountId}/subscriptions`)
+    api(`/api/accounts/${reqAccountId}/subscriptions`)
       .then((rows) => {
+        if (cancelled) return;
         setSubscriptions(rows);
-        const usable = rows.filter((s) => !s.state || s.state === 'Enabled' || s.state === 'Warned');
-        setForm((old) => ({ ...old, subscriptionId: usable[0]?.id || '' }));
-        if (!isDo && rows.length > 0 && usable.length === 0) {
+        const usable = targetIsDo
+          ? rows.filter((s) => !s.state || s.state === 'active' || s.state === 'warning')
+          : rows.filter((s) => !s.state || s.state === 'Enabled' || s.state === 'Warned');
+        const nextSubId = usable[0]?.id || (targetIsDo && rows.length === 0 ? 'do-default' : '');
+        setForm((old) => (
+          old.accountId !== reqAccountId
+            ? old
+            : { ...old, subscriptionId: nextSubId }
+        ));
+        if (targetIsDo && rows.length > 0 && usable.length === 0) {
+          setError(`当前 DigitalOcean 账号状态异常（${rows.map((s) => `${s.name} [${s.state}]`).join('、')}），无法创建实例，请切换其他可用账号`);
+        } else if (!targetIsDo && rows.length > 0 && usable.length === 0) {
           setError(`当前账号下的订阅（${rows.map((s) => `${s.name} [${s.state}]`).join('、')}）均处于已禁用状态，无法开机，请切换其他可用账号`);
-        } else if (!isDo && rows.length === 0) {
+        } else if (!targetIsDo && rows.length === 0) {
           setError('当前服务主体名下没有任何可见的 Azure 订阅（未授予订阅 Contributor 权限或账号无订阅）');
         }
       })
-      .catch((err) => setError(err.message));
+      .catch((err) => {
+        if (!cancelled) setError(err.message);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [form.accountId]);
 
   const loadRegionCapabilities = async (force = false) => {
     if (!form.accountId || !form.subscriptionId) return;
+    const reqId = ++regionReqSeqRef.current;
+    const reqAccountId = form.accountId;
     setRegionCapsLoading(true);
     try {
-      const caps = await api(`/api/accounts/${form.accountId}/subscriptions/${form.subscriptionId}/region-capabilities${force ? '?refresh=1' : ''}`);
+      const caps = await api(`/api/accounts/${reqAccountId}/subscriptions/${form.subscriptionId}/region-capabilities${force ? '?refresh=1' : ''}`);
+      if (reqId !== regionReqSeqRef.current) return;
       setRegionCaps(caps);
-      const cur = caps.find((r) => r.id === form.location);
-      if (cur && !cur.available) {
-        const firstOk = caps.find((r) => r.available);
-        if (firstOk) setForm((old) => ({ ...old, location: firstOk.id }));
-      }
+      setForm((old) => {
+        if (old.accountId !== reqAccountId) return old;
+        const cur = caps.find((r) => r.id === old.location);
+        if (!cur || !cur.available) {
+          const firstOk = caps.find((r) => r.available);
+          if (firstOk) return { ...old, location: firstOk.id };
+        }
+        return old;
+      });
     } catch {
-      setRegionCaps([]);
+      if (reqId === regionReqSeqRef.current) setRegionCaps([]);
     } finally {
-      setRegionCapsLoading(false);
+      if (reqId === regionReqSeqRef.current) setRegionCapsLoading(false);
     }
   };
 
@@ -639,14 +669,16 @@ function CreateVm({ accounts, sshKeys, onOpenGenerateKey, onClose, onDone }) {
 
   const loadRegionSkus = async (force = false) => {
     if (!form.accountId || !form.subscriptionId || !form.location) return;
+    const reqId = ++skuReqSeqRef.current;
     setSkuLoading(true);
     try {
       const res = await api(`/api/accounts/${form.accountId}/subscriptions/${form.subscriptionId}/vm-skus?location=${encodeURIComponent(form.location)}${force ? '&refresh=1' : ''}`);
+      if (reqId !== skuReqSeqRef.current) return;
       setSkuList(res.skus || []);
     } catch {
-      setSkuList([]);
+      if (reqId === skuReqSeqRef.current) setSkuList([]);
     } finally {
-      setSkuLoading(false);
+      if (reqId === skuReqSeqRef.current) setSkuLoading(false);
     }
   };
 
@@ -759,7 +791,7 @@ function CreateVm({ accounts, sshKeys, onOpenGenerateKey, onClose, onDone }) {
   useEffect(() => {
     if (!decoratedRegions.length) return;
     const cur = decoratedRegions.find((r) => r.id === form.location);
-    if (cur && !cur.isRegionAvailable) {
+    if (!cur || !cur.isRegionAvailable) {
       const firstAvail = decoratedRegions.find((r) => r.isRegionAvailable);
       if (firstAvail) {
         setForm((old) => ({ ...old, location: firstAvail.id }));
@@ -776,6 +808,11 @@ function CreateVm({ accounts, sshKeys, onOpenGenerateKey, onClose, onDone }) {
     const nextId = e.target.value;
     const nextAcc = accounts.find((a) => a.id === nextId);
     const nextIsDo = nextAcc?.provider === 'digitalocean';
+    regionReqSeqRef.current += 1;
+    skuReqSeqRef.current += 1;
+    setRegionCapsLoading(false);
+    setSkuLoading(false);
+    setError('');
     setRegionCaps([]);
     setSkuList([]);
     setSkuArchFilter('all');
@@ -857,9 +894,11 @@ function CreateVm({ accounts, sshKeys, onOpenGenerateKey, onClose, onDone }) {
           <div>
             <label className="field-label">{isDo ? '账户配额状态' : '目标订阅'}</label>
             <select className="select-control" required value={form.subscriptionId} onChange={update('subscriptionId')} disabled={isDo}>
-              {!isDo && <option value="">选择订阅</option>}
+              {(!isDo || (subscriptions.length > 0 && !form.subscriptionId)) && <option value="">{isDo ? '账号状态受限' : '选择订阅'}</option>}
               {subscriptions.map((s) => {
-                const disabledSub = !isDo && s.state && s.state !== 'Enabled' && s.state !== 'Warned';
+                const disabledSub = isDo
+                  ? (Boolean(s.state) && s.state !== 'active' && s.state !== 'warning')
+                  : (Boolean(s.state) && s.state !== 'Enabled' && s.state !== 'Warned');
                 return (
                   <option key={s.id} value={s.id} disabled={disabledSub}>
                     {disabledSub ? `[已禁用 · ${s.state}] ${s.name}` : s.name}
@@ -871,7 +910,7 @@ function CreateVm({ accounts, sshKeys, onOpenGenerateKey, onClose, onDone }) {
           </div>
           <div className={isDo ? 'col-full' : ''}>
             <label className="field-label">{isDo ? 'Droplet 主机名 (支持字母、数字、点或连字符)' : '虚拟机名称'}</label>
-            <input className="input-control mono" required pattern={isDo ? '[a-zA-Z0-9.-]{1,64}' : '[a-zA-Z0-9-]{1,64}'} value={form.name} onChange={update('name')} placeholder={isDo ? 'sgp-node-01' : 'hk-node-01'} />
+            <input className="input-control mono" required pattern={isDo ? '[a-zA-Z0-9.\\-]{1,64}' : '[a-zA-Z0-9\\-]{1,64}'} value={form.name} onChange={update('name')} placeholder={isDo ? 'sgp-node-01' : 'hk-node-01'} />
           </div>
           {!isDo && (
             <div>
@@ -919,7 +958,7 @@ function CreateVm({ accounts, sshKeys, onOpenGenerateKey, onClose, onDone }) {
                   )}
                 </>
               ) : (
-                regions.map((r) => <option key={r} value={r}>{r}</option>)
+                (isDo ? doRegions : regions).map((r) => <option key={r} value={r}>{r}</option>)
               )}
             </select>
           </div>
@@ -1344,13 +1383,14 @@ function BatchAccountProxyModal({ targets, onClose, onDone }) {
 }
 
 function SubscriptionPage({ context, onBack }) {
+  const isDoSub = context.account?.provider === 'digitalocean';
   const [detail, setDetail] = useState(null);
   const [cost, setCost] = useState(null);
   const [costError, setCostError] = useState('');
   const [costLoading, setCostLoading] = useState(true);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [location, setLocation] = useState('eastasia');
+  const [location, setLocation] = useState(isDoSub ? 'sgp1' : 'eastasia');
   const [quotas, setQuotas] = useState([]);
   const [quotaQueried, setQuotaQueried] = useState(false);
   const [quotaLoading, setQuotaLoading] = useState(false);
@@ -1474,7 +1514,7 @@ function SubscriptionPage({ context, onBack }) {
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
                 <select className="select-control" style={{ width: 160 }} value={location} onChange={(e) => setLocation(e.target.value)}>
-                  {regions.map((r) => <option key={r} value={r}>{r}</option>)}
+                  {(isDoSub ? doRegions : regions).map((r) => <option key={r} value={r}>{r}</option>)}
                 </select>
                 <button type="button" className="btn btn-primary" onClick={() => loadQuotas(true, location)} disabled={quotaLoading}>
                   {quotaLoading ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />} {quotaLoading ? '正在查询激活…' : '强制刷新配额'}

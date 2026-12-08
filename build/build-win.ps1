@@ -137,7 +137,7 @@ if (-not (Test-Path $csc)) { $csc = 'C:\Windows\Microsoft.NET\Framework\v4.0.303
 if (-not (Test-Path $csc)) { throw "找不到 csc.exe（需要 .NET Framework 4.x）" }
 
 $assemblyInfoPath = Join-Path $objDir 'AssemblyInfo.cs'
-$rawVersion = (Get-Content (Join-Path $ProjectRoot 'package.json') -Raw | ConvertFrom-Json).version
+$rawVersion = (Get-Content (Join-Path $ProjectRoot 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
 $cleanVersion = ($rawVersion -split '-')[0]
 if ($cleanVersion.Split('.').Count -lt 3) { $cleanVersion = "$cleanVersion.0" }
 
